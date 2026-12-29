@@ -14,7 +14,9 @@ import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.jayvis.talk.core.EngineRotation
 import com.jayvis.talk.core.RecognizerBackend
+import android.media.AudioManager
 import com.jayvis.talk.core.RecognizerComponent
 import com.jayvis.talk.core.RecognizerRecovery
 
@@ -26,6 +28,8 @@ import com.jayvis.talk.core.RecognizerRecovery
 object RecognizerController {
     interface Callbacks {
         fun onStarting(backendLabel: String)
+        fun onRms(rms: Float)
+        fun onExistingRecording(description: String)
         fun onReady()
         fun onBeginning()
         fun onLevel(level: Int)
@@ -108,10 +112,11 @@ object RecognizerController {
     ) {
         try {
             val components = findComponents(context)
-            val google = RecognizerRecovery.selectGoogle(components)
+            val google = components.firstOrNull { it.pkg == EngineRotation.GOOGLE_APP && it.cls.endsWith("GoogleRecognitionService") }
+                ?: components.firstOrNull { it.pkg == EngineRotation.GOOGLE_APP }
             var used = backend
             if (used == RecognizerBackend.ON_DEVICE && !onDeviceAvailable(context)) {
-                used = RecognizerBackend.GOOGLE_OR_DEFAULT
+                used = RecognizerBackend.SYSTEM_DEFAULT
             }
             if (used != RecognizerBackend.ON_DEVICE &&
                 !(SpeechRecognizer.isRecognitionAvailable(context) || components.isNotEmpty())
@@ -121,17 +126,26 @@ object RecognizerController {
             }
             check(recognizer == null)
 
+            // Our previous recognizer has already been released, so any recording now is likely another app.
+            val existing = existingRecordings(context)
+            if (existing != null) cb.onExistingRecording(existing)
+
             appContext = context
             val created: SpeechRecognizer
             val label: String
+            val speechServices = components.firstOrNull { it.pkg == EngineRotation.SPEECH_SERVICES }
             when {
+                used == RecognizerBackend.GOOGLE_APP && google != null -> {
+                    created = SpeechRecognizer.createSpeechRecognizer(context, ComponentName(google.pkg, google.cls))
+                    label = "Google app"
+                }
+                used == RecognizerBackend.SPEECH_SERVICES && speechServices != null -> {
+                    created = SpeechRecognizer.createSpeechRecognizer(context, ComponentName(speechServices.pkg, speechServices.cls))
+                    label = "Speech Services by Google"
+                }
                 used == RecognizerBackend.ON_DEVICE -> {
                     created = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                     label = "on-device"
-                }
-                google != null -> {
-                    created = SpeechRecognizer.createSpeechRecognizer(context, ComponentName(google.pkg, google.cls))
-                    label = shortName(google.pkg)
                 }
                 else -> {
                     created = SpeechRecognizer.createSpeechRecognizer(context)
@@ -153,6 +167,20 @@ object RecognizerController {
         }
     }
 
+    fun availableEngines(context: Context): List<RecognizerBackend> =
+        EngineRotation.order(findComponents(context), onDeviceAvailable(context))
+
+    private fun existingRecordings(context: Context): String? {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val configs = am.activeRecordingConfigurations
+            if (configs.isEmpty()) null
+            else "another app may be recording (" + configs.size + ")"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun onDeviceAvailable(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 33) return false
         return try {
@@ -171,16 +199,31 @@ object RecognizerController {
                 .filter { it.enabled && it.exported && it.applicationInfo.enabled }
                 .map { RecognizerComponent(it.packageName, it.name) }
                 .distinct()
+                .let { found ->
+                    if (found.any { it.pkg == EngineRotation.GOOGLE_APP }) found
+                    else {
+                        val known = ComponentName(
+                            EngineRotation.GOOGLE_APP,
+                            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+                        )
+                        val info = try {
+                            context.packageManager.getServiceInfo(known, 0)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val disabled = try {
+                            context.packageManager.getComponentEnabledSetting(known) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (info != null && info.enabled && info.exported && info.applicationInfo.enabled && !disabled) {
+                            found + RecognizerComponent(info.packageName, info.name)
+                        } else found
+                    }
+                }
         } catch (_: Exception) {
             emptyList()
         }
-    }
-
-    private fun shortName(pkg: String): String = when (pkg) {
-        "com.google.android.googlequicksearchbox" -> "Google"
-        "com.google.android.tts" -> "Speech Services by Google"
-        "com.google.android.as" -> "Google on-device"
-        else -> pkg.substringAfterLast('.')
     }
 
     private class Listener(private val id: Int, private val cb: Callbacks, private val context: Context) : RecognitionListener {
@@ -200,7 +243,10 @@ object RecognizerController {
             cb.onReady()
         }
         override fun onBeginningOfSpeech() = run { cb.onBeginning() }
-        override fun onRmsChanged(rmsdB: Float) = run { cb.onLevel(RecognizerRecovery.micLevel(rmsdB)) }
+        override fun onRmsChanged(rmsdB: Float) = run {
+            cb.onRms(rmsdB)
+            cb.onLevel(RecognizerRecovery.micLevel(rmsdB))
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() = run { cb.onEnd() }
         override fun onError(error: Int) = run {

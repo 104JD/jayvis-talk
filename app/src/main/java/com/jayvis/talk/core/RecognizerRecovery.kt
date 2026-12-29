@@ -2,7 +2,7 @@ package com.jayvis.talk.core
 
 data class RecognizerComponent(val pkg: String, val cls: String)
 
-enum class RecognizerBackend { GOOGLE_OR_DEFAULT, ON_DEVICE }
+enum class RecognizerBackend { GOOGLE_OR_DEFAULT, ON_DEVICE, GOOGLE_APP, SYSTEM_DEFAULT, SPEECH_SERVICES }
 
 /** Pure recovery policy shared by wake-phrase and conversation listening. */
 class RecognizerRecovery {
@@ -106,6 +106,7 @@ class MicTrail {
     private val events = mutableListOf<String>()
     private var backend = ""
     private var mode = ""
+    private var note = ""
     private var counter = 0
 
     fun start(wake: Boolean, backendName: String) {
@@ -114,6 +115,11 @@ class MicTrail {
         mode = if (wake) "wake word" else "conversation"
         events.clear()
         events.add("opening")
+        note = ""
+    }
+
+    fun setNote(value: String) {
+        note = value
     }
 
     fun add(event: String) {
@@ -123,5 +129,6 @@ class MicTrail {
     }
 
     fun text(): String =
-        if (counter == 0) "Mic: not started" else "Mic #" + counter + " (" + mode + ", " + backend + "): " + events.joinToString(" → ")
+        if (counter == 0) "Mic: not started" else "Mic #" + counter + " (" + mode + ", " + backend + "): " + events.joinToString(" → ") +
+            (if (note.isNotEmpty()) ". Note: " + note else "")
 }

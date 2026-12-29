@@ -197,6 +197,25 @@ class ConversationStateMachine(
         return returnToStandby()
     }
 
+    private var resumeWakeAfterWarning = false
+
+    /** Warn once about a silent microphone, then listen again in the same mode. */
+    fun onSilentMicWarning(): StateTransition {
+        resumeWakeAfterWarning = state == AssistantState.WAKE_LISTENING
+        state = AssistantState.SPEAKING
+        return StateTransition(state, emptyList())
+    }
+
+    fun onSilentMicWarningFinished(): StateTransition {
+        val wake = resumeWakeAfterWarning
+        resumeWakeAfterWarning = false
+        if (state != AssistantState.SPEAKING) return StateTransition(state, emptyList())
+        return if (wake) returnToStandby() else {
+            state = AssistantState.LISTENING
+            StateTransition(state, listOf(AssistantAction.StartListening()))
+        }
+    }
+
     /** Stop listening after repeated speech-service failures; reminders and a new conversation can retry. */
     fun onListeningPaused(): StateTransition {
         state = AssistantState.IDLE

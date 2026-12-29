@@ -18,6 +18,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import com.jayvis.talk.core.MicTrail
+import com.jayvis.talk.core.EngineRotation
+import com.jayvis.talk.core.SilentMicDetector
 import com.jayvis.talk.core.RecognizerBackend
 import com.jayvis.talk.core.RecognizerRecovery
 import android.speech.RecognizerIntent
@@ -62,6 +64,10 @@ class JayvisVoiceService : Service() {
 
     private val recovery = RecognizerRecovery()
     private val trail = MicTrail()
+    private val engines = EngineRotation()
+    private val silentMic = SilentMicDetector()
+    private var silentWarningsSpoken = false
+    private var silentRotations = 0
     private var sessionReady = false
     private var silenceClockStarted = false
     private var lastSpeechAtMs = 0L
@@ -116,7 +122,10 @@ class JayvisVoiceService : Service() {
 
         when (intent?.action) {
             ACTION_SPEAK_REMINDER -> {
-                if (recovery.paused) recovery.reset()
+                if (recovery.paused) {
+                    recovery.reset()
+                    engines.reset()
+                }
                 val hour = intent.getIntExtra(ReminderReceiver.EXTRA_HOUR, 0)
                 val minute = intent.getIntExtra(ReminderReceiver.EXTRA_MINUTE, 0)
                 val text = intent.getStringExtra(ReminderReceiver.EXTRA_TEXT).orEmpty()
@@ -136,13 +145,19 @@ class JayvisVoiceService : Service() {
             }
 
             ACTION_START_CONVERSATION -> {
-                if (recovery.paused) recovery.reset()
+                if (recovery.paused) {
+                    recovery.reset()
+                    engines.reset()
+                }
                 acquireWakeLock(120_000L)
                 applyTransition(stateMachine.onStartConversation())
             }
 
             ACTION_BARGE_IN -> {
-                if (recovery.paused) recovery.reset()
+                if (recovery.paused) {
+                    recovery.reset()
+                    engines.reset()
+                }
                 acquireWakeLock(120_000L)
                 applyTransition(stateMachine.onBargeIn())
             }
@@ -348,8 +363,9 @@ class JayvisVoiceService : Service() {
         sessionHeardSpeech = false
         sessionLastPartial = ""
         sessionReady = false
+        silentMic.reset()
 
-        val backend = recovery.choose(isWakeMode, RecognizerController.onDeviceAvailable(this))
+        val backend = engines.choose(RecognizerController.availableEngines(this))
         // Count the quiet period only once the recognizer is actually ready.
         RecognizerController.start(this, buildRecognizerIntent(), backend, delayMs, SessionListener(generation, backend))
     }
@@ -360,9 +376,26 @@ class JayvisVoiceService : Service() {
     ) : RecognizerController.Callbacks {
         private fun stale() = generation != sessionGeneration
 
+        private var recordingNote = ""
+
+        override fun onExistingRecording(description: String) {
+            if (stale()) return
+            recordingNote = description
+        }
+
+        override fun onRms(rms: Float) {
+            if (stale()) return
+            silentMic.onRms(rms)
+            if (silentMic.heardAudio) {
+                silentWarningsSpoken = false
+                silentRotations = 0
+            }
+        }
+
         override fun onStarting(backendLabel: String) {
             if (stale()) return
             trail.start(sessionIsWake, backendLabel)
+            trail.setNote(recordingNote)
             sessionStartedAtMs = SystemClock.elapsedRealtime()
             lastSpeechAtMs = sessionStartedAtMs
             publishTrail()
@@ -372,6 +405,7 @@ class JayvisVoiceService : Service() {
         override fun onReady() {
             if (stale()) return
             sessionReady = true
+            silentMic.onReady(SystemClock.elapsedRealtime())
             trail.add("ready")
             publishTrail()
             if (!sessionIsWake && !silenceClockStarted) {
@@ -406,6 +440,7 @@ class JayvisVoiceService : Service() {
             val heard = matches.map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
             if (heard.isEmpty()) return
             sessionLastPartial = heard
+            silentMic.markAudio()
             sessionHeardSpeech = true
             lastSpeechAtMs = SystemClock.elapsedRealtime()
             if (!trailHas("heard text")) {
@@ -422,6 +457,7 @@ class JayvisVoiceService : Service() {
         override fun onResults(results: List<String>) {
             if (stale()) return
             endSessionCallbacks()
+            if (results.none { it.isNotBlank() } && sessionLastPartial.isBlank()) rotateEngine(backend)
             trail.add(if (results.any { it.isNotBlank() } || sessionLastPartial.isNotBlank()) "got text" else "no text")
             publishTrail()
             recovery.onSuccess()
@@ -474,6 +510,7 @@ class JayvisVoiceService : Service() {
                 if (normalSilence) {
                     // A completed quiet session proves the speech service is responding,
                     // but don't erase repeated failures unless the recognizer became ready.
+                    if (error == ListenLoopPolicy.ERROR_NO_MATCH) rotateEngine(backend)
                     if (sessionReady) recovery.onSuccess()
                     errorStreak = 0
                     if (sessionIsWake) {
@@ -509,6 +546,7 @@ class JayvisVoiceService : Service() {
         if (st != AssistantState.LISTENING && st != AssistantState.WAKE_LISTENING) return
         val wake = st == AssistantState.WAKE_LISTENING
         val action = recovery.onFailure(error, wake, backend, RecognizerController.onDeviceAvailable(this))
+        if (error != ListenLoopPolicy.ERROR_INSUFFICIENT_PERMISSIONS) rotateEngine(backend)
         val detail = if (error == RecognizerRecovery.WATCHDOG_NO_RESPONSE) {
             "Mic opened but no speech service response"
         } else {
@@ -630,6 +668,15 @@ class JayvisVoiceService : Service() {
                     return
                 }
 
+                if (sessionReady && sessionLastPartial.isBlank() && silentMic.isSilent(now)) {
+                    val engineCount = RecognizerController.availableEngines(this@JayvisVoiceService).size
+                    // Limit silent-mic rotations so a quiet room or blocked mic can't cause a fast loop.
+                    if (silentRotations < maxOf(1, engineCount - 1)) {
+                        onSilentMic(backend)
+                        return
+                    }
+                }
+
                 // Leave a quiet conversation after about 8 seconds without speech.
                 if (st == AssistantState.LISTENING && silenceClockStarted &&
                     sessionLastPartial.isBlank() &&
@@ -692,6 +739,46 @@ class JayvisVoiceService : Service() {
         }
         watchdog = tick
         mainHandler.postDelayed(tick, 500L)
+    }
+
+    private fun rotateEngine(from: RecognizerBackend) {
+        engines.rotate(from, RecognizerController.availableEngines(this))
+    }
+
+    private fun onSilentMic(backend: RecognizerBackend) {
+        stopRecognizerNow()
+        silentRotations++
+        rotateEngine(backend)
+        trail.add("mic silent, switching engine")
+        publishTrail()
+        setLastError(SilentMicDetector.MESSAGE)
+
+        if (!silentWarningsSpoken) {
+            silentWarningsSpoken = true
+            cancelPendingListenAfterSpeech()
+            stateMachine.onSilentMicWarning()
+            updateUiForState(stateMachine.state)
+            BeepSilencer.restore(this)
+            JayvisRuntimeBus.update { it.copy(lastJayvisText = SilentMicDetector.MESSAGE) }
+            updateNotification("Microphone is silent")
+            tts.speak(
+                text = "Jaya, I can't hear anything from the microphone. Another app, a call, a screen recorder or a floating bubble may be using it. I'll try another way to listen.",
+                preferredLanguage = "en-IN",
+                boostAlarmVolume = false
+            ) {
+                cancelPendingListenAfterSpeech()
+                val r = Runnable {
+                    pendingListenAfterSpeech = null
+                    applyTransition(stateMachine.onSilentMicWarningFinished())
+                }
+                pendingListenAfterSpeech = r
+                mainHandler.postDelayed(r, ListenLoopPolicy.POST_TTS_GAP_MS)
+            }
+        } else {
+            silenceClockStarted = false
+            silenceStartMs = SystemClock.elapsedRealtime()
+            scheduleRestart(1000L)
+        }
     }
 
     private fun deliverPartial(partial: String) {
