@@ -1,0 +1,285 @@
+package com.jayvis.talk.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.jayvis.talk.R
+import com.jayvis.talk.core.AssistantState
+import com.jayvis.talk.core.CalendarParser
+import com.jayvis.talk.data.CalendarSyncManager
+import com.jayvis.talk.data.SecurePrefs
+import com.jayvis.talk.service.AssistantUiSnapshot
+import com.jayvis.talk.service.JayvisRuntimeBus
+import com.jayvis.talk.service.JayvisVoiceService
+
+class MainActivity : Activity() {
+    private lateinit var prefs: SecurePrefs
+
+    private lateinit var greetingText: TextView
+    private lateinit var statusText: TextView
+    private lateinit var orbView: BreathingOrbView
+    private lateinit var langPill: TextView
+    private lateinit var wakePill: TextView
+    private lateinit var setupBanner: LinearLayout
+    private lateinit var setupBannerText: TextView
+    private lateinit var setupFixBtn: Button
+    private lateinit var userText: TextView
+    private lateinit var jayvisText: TextView
+    private lateinit var nextReminderCard: LinearLayout
+    private lateinit var nextReminderText: TextView
+    private lateinit var nextReminderPlayBtn: Button
+
+    private var currentNextUrl: String? = null
+    private var autoStartedThisResume = false
+
+    private val snapshotListener: (AssistantUiSnapshot) -> Unit = { snap ->
+        renderSnapshot(snap)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContentView(R.layout.activity_main)
+
+        prefs = SecurePrefs(this)
+
+        greetingText = findViewById(R.id.greetingText)
+        statusText = findViewById(R.id.statusText)
+        orbView = findViewById(R.id.orbView)
+        langPill = findViewById(R.id.langPill)
+        wakePill = findViewById(R.id.wakePill)
+        setupBanner = findViewById(R.id.setupBanner)
+        setupBannerText = findViewById(R.id.setupBannerText)
+        setupFixBtn = findViewById(R.id.setupFixBtn)
+        userText = findViewById(R.id.userText)
+        jayvisText = findViewById(R.id.jayvisText)
+        nextReminderCard = findViewById(R.id.nextReminderCard)
+        nextReminderText = findViewById(R.id.nextReminderText)
+        nextReminderPlayBtn = findViewById(R.id.nextReminderPlayBtn)
+
+        findViewById<View>(R.id.settingsBtn).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        // Tapping the glowing sun acts as instant barge-in or starts listening
+        orbView.setOnClickListener {
+            if (!hasMicPermission()) {
+                requestEssentialPermissions()
+                return@setOnClickListener
+            }
+            sendServiceAction(JayvisVoiceService.ACTION_BARGE_IN)
+        }
+
+        langPill.setOnClickListener {
+            prefs.languageMode = when (prefs.languageMode) {
+                "auto" -> "en-IN"
+                "en-IN" -> "hi-IN"
+                else -> "auto"
+            }
+            refreshPills()
+            sendServiceAction(JayvisVoiceService.ACTION_REFRESH_SETTINGS)
+        }
+
+        wakePill.setOnClickListener {
+            prefs.wakePhraseEnabled = !prefs.wakePhraseEnabled
+            refreshPills()
+            sendServiceAction(JayvisVoiceService.ACTION_REFRESH_SETTINGS)
+        }
+
+        nextReminderPlayBtn.setOnClickListener {
+            val url = currentNextUrl ?: return@setOnClickListener
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {
+            }
+        }
+
+        setupFixBtn.setOnClickListener {
+            if (!hasMicPermission()) {
+                requestEssentialPermissions()
+            } else {
+                startActivity(Intent(this, SettingsActivity::class.java))
+            }
+        }
+
+        if (!hasMicPermission()) {
+            requestEssentialPermissions()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        JayvisRuntimeBus.addListener(snapshotListener)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateGreeting()
+        refreshPills()
+        updateSetupBanner()
+
+        // Zero-touch startup: once mic permission is granted, keep service alive and listen immediately
+        if (hasMicPermission()) {
+            val currentState = JayvisRuntimeBus.snapshot.state
+            if (!autoStartedThisResume && prefs.alwaysListenInApp && prefs.apiKey.isNotBlank() &&
+                (currentState == AssistantState.IDLE || currentState == AssistantState.WAKE_LISTENING)
+            ) {
+                autoStartedThisResume = true
+                sendServiceAction(JayvisVoiceService.ACTION_START_CONVERSATION)
+            } else {
+                sendServiceAction(JayvisVoiceService.ACTION_START_STANDBY)
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        autoStartedThisResume = false
+    }
+
+    override fun onStop() {
+        JayvisRuntimeBus.removeListener(snapshotListener)
+        super.onStop()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        updateSetupBanner()
+        if (hasMicPermission()) {
+            sendServiceAction(JayvisVoiceService.ACTION_SYNC_NOW)
+            if (prefs.apiKey.isNotBlank() && prefs.alwaysListenInApp) {
+                sendServiceAction(JayvisVoiceService.ACTION_START_CONVERSATION)
+            } else {
+                sendServiceAction(JayvisVoiceService.ACTION_START_STANDBY)
+            }
+        }
+    }
+
+    private fun renderSnapshot(snap: AssistantUiSnapshot) {
+        orbView.setAssistantState(snap.state)
+        statusText.text = snap.statusText
+
+        userText.text = if (snap.lastUserText.isNotBlank()) {
+            "You: ${snap.lastUserText}"
+        } else {
+            "You: Just speak naturally — no button needed."
+        }
+
+        jayvisText.text = if (snap.lastJayvisText.isNotBlank()) {
+            "Jayvis: ${snap.lastJayvisText}"
+        } else {
+            "Jayvis: Good day, Jaya! Ask me what's next today, quiz on NEET Biology, plan your drive, or ask for a bedtime story."
+        }
+
+        val (h, m) = CalendarSyncManager.currentHourMinute()
+        val reminders = snap.todayReminders.ifEmpty {
+            prefs.loadTodayReminders(CalendarSyncManager.todayKey())
+        }
+        val next = CalendarParser.findNextReminder(reminders, h, m)
+        if (next != null) {
+            nextReminderCard.visibility = View.VISIBLE
+            nextReminderText.text = "Next at ${next.timeLabel} • ${next.text}"
+            currentNextUrl = next.url
+            nextReminderPlayBtn.visibility = if (next.url != null) View.VISIBLE else View.GONE
+        } else {
+            nextReminderCard.visibility = View.VISIBLE
+            nextReminderText.text = if (reminders.isEmpty()) {
+                "Today's [jayvis-day] schedule will appear here once synced."
+            } else {
+                "All ${reminders.size} reminders for today are complete. Enjoy your evening!"
+            }
+            currentNextUrl = null
+            nextReminderPlayBtn.visibility = View.GONE
+        }
+    }
+
+    private fun updateGreeting() {
+        val (hour, _) = CalendarSyncManager.currentHourMinute()
+        greetingText.text = when {
+            hour < 12 -> "Good morning, Jaya"
+            hour < 17 -> "Good afternoon, Jaya"
+            else -> "Good evening, Jaya"
+        }
+    }
+
+    private fun refreshPills() {
+        langPill.text = when (prefs.languageMode) {
+            "en-IN" -> "EN-IN"
+            "hi-IN" -> "HI-IN"
+            else -> "Auto EN/HI"
+        }
+        wakePill.text = if (prefs.wakePhraseEnabled) "\"Jayvis\" ON" else "\"Jayvis\" OFF"
+    }
+
+    private fun updateSetupBanner() {
+        when {
+            !hasMicPermission() -> {
+                setupBanner.visibility = View.VISIBLE
+                setupBannerText.text = "Allow Microphone & Calendar so Jayvis can speak reminders and listen hands-free."
+                setupFixBtn.text = "Allow"
+            }
+            prefs.apiKey.isBlank() -> {
+                setupBanner.visibility = View.VISIBLE
+                setupBannerText.text = "One-time setup: paste your free Gemini key in Settings (aistudio.google.com/apikey)."
+                setupFixBtn.text = "Settings"
+            }
+            else -> {
+                setupBanner.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestEssentialPermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.READ_CALENDAR)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1001)
+        }
+    }
+
+    private fun sendServiceAction(action: String) {
+        val intent = Intent(this, JayvisVoiceService::class.java).apply {
+            this.action = action
+        }
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (_: Exception) {
+            try {
+                startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
