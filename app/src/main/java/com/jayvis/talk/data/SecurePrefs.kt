@@ -32,9 +32,22 @@ class SecurePrefs(context: Context) {
         appContext.getSharedPreferences("jayvis_talk_prefs", Context.MODE_PRIVATE)
 
     var apiKey: String
-        get() = encryptedPrefs.getString(KEY_API, "")?.trim().orEmpty()
+        get() {
+            val fallback = appContext.getSharedPreferences("jayvis_talk_secure_fallback", Context.MODE_PRIVATE)
+            val stored = try {
+                encryptedPrefs.getString(KEY_API, null)
+            } catch (_: Exception) {
+                null
+            }
+            return com.jayvis.talk.core.GeminiSupport.cleanKey(
+                stored ?: fallback.getString(KEY_API, "").orEmpty()
+            )
+        }
         set(value) {
-            encryptedPrefs.edit().putString(KEY_API, value.trim()).apply()
+            val clean = com.jayvis.talk.core.GeminiSupport.cleanKey(value)
+            val changed = clean != apiKey
+            encryptedPrefs.edit().putString(KEY_API, clean).apply()
+            if (changed) GeminiClient.clearCache(appContext)
         }
 
     var modelName: String

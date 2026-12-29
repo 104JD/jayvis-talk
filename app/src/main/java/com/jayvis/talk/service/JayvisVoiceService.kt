@@ -59,7 +59,7 @@ class JayvisVoiceService : Service() {
     private lateinit var prefs: SecurePrefs
     private lateinit var tts: AlarmTtsManager
     private lateinit var stateMachine: ConversationStateMachine
-    private val gemini = GeminiClient()
+    private val gemini by lazy { GeminiClient(applicationContext) }
     private val chatHistory = mutableListOf<ChatTurn>()
 
     private val recovery = RecognizerRecovery()
@@ -327,8 +327,11 @@ class JayvisVoiceService : Service() {
                 )
             } catch (e: Exception) {
                 GeminiResult.Failure(
-                    friendlyMessage = "Sorry Jaya, I couldn't reach the internet. Please try again.",
-                    detail = "Gemini exception: " + (e.message ?: e.javaClass.simpleName)
+                    friendlyMessage = "Something went wrong in Jayvis while preparing the Gemini request.",
+                    detail = "App error: " + com.jayvis.talk.core.GeminiSupport.redact(
+                        e.javaClass.simpleName + ": " + (e.message ?: ""),
+                        com.jayvis.talk.core.GeminiSupport.cleanKey(apiKey)
+                    ).take(120)
                 )
             }
             mainHandler.post {
@@ -701,8 +704,11 @@ class JayvisVoiceService : Service() {
                 )
             } catch (e: Exception) {
                 GeminiResult.Failure(
-                    friendlyMessage = "Sorry Jaya, I couldn't reach the internet. Please try again.",
-                    detail = "Gemini exception: " + (e.message ?: e.javaClass.simpleName)
+                    friendlyMessage = "Something went wrong in Jayvis while preparing the Gemini request.",
+                    detail = "App error: " + com.jayvis.talk.core.GeminiSupport.redact(
+                        e.javaClass.simpleName + ": " + (e.message ?: ""),
+                        com.jayvis.talk.core.GeminiSupport.cleanKey(apiKey)
+                    ).take(120)
                 )
             }
             mainHandler.post {
