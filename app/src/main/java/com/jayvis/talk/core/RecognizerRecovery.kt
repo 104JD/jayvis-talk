@@ -118,6 +118,10 @@ class MicTrail {
         note = ""
     }
 
+    fun updateBackend(value: String) {
+        backend = value
+    }
+
     fun setNote(value: String) {
         note = value
     }

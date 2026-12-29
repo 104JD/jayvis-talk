@@ -124,12 +124,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private var micTestUi: MicTestUi? = null
+
     private val levelListener: (Int) -> Unit = { level ->
-        findViewById<android.widget.ProgressBar>(R.id.micLevelBar).progress = level
+        val bar = findViewById<android.widget.ProgressBar>(R.id.micLevelBar)
+        bar.isIndeterminate = false
+        bar.progress = level.coerceIn(0, 100)
+        bar.invalidate()
     }
 
     override fun onStart() {
         super.onStart()
+        if (micTestUi == null) micTestUi = MicTestUi(this, R.id.micTrailText)
+        micTestUi?.start()
         JayvisRuntimeBus.addLevelListener(levelListener)
         JayvisRuntimeBus.addListener(snapshotListener)
     }
@@ -160,6 +167,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        micTestUi?.stop()
         JayvisRuntimeBus.removeLevelListener(levelListener)
         JayvisRuntimeBus.removeListener(snapshotListener)
         super.onStop()

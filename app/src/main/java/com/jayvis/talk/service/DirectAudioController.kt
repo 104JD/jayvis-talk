@@ -8,15 +8,25 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.media.AudioRecordingConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import com.jayvis.talk.core.AudioCaptureFormat as F
+import com.jayvis.talk.core.AudioResampler
 import com.jayvis.talk.core.AudioVad
+import com.jayvis.talk.core.FlatAudioMonitor
+import com.jayvis.talk.core.WavEncoder
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
-/** Process-wide single owner of direct microphone recording. */
+/**
+ * Process-wide single owner of direct microphone recording.
+ * One recorder stays open across wake-word listening, conversation, uploads and speech.
+ * Only the capture thread opens and releases AudioRecord; switching a listener never opens another.
+ */
 object DirectAudioController {
     interface Callbacks {
         fun onStarted(description: String)
@@ -26,43 +36,145 @@ object DirectAudioController {
         fun onTimeout()
         fun onSilentMic()
         fun onError(message: String)
+        fun onLevelStats(description: String) {}
+        fun onSilenced(message: String) {}
     }
 
-    private class Session {
-        @Volatile var cancelled = false
+    data class TestResult(
+        val wav: ByteArray,
+        val source: String,
+        val rate: Int,
+        val peak: Int,
+        val rms: Int,
+        val silenced: String?
+    )
+
+    private class Listener(
+        val wakeMode: Boolean,
+        val silenceMs: Long,
+        val cb: Callbacks?,
+        val testDone: ((TestResult) -> Unit)? = null,
+        val testError: ((String) -> Unit)? = null
+    ) {
+        val vad = AudioVad(wakeMode, silenceMs)
+        val test = ByteArrayOutputStream()
+        var testPeak = 0
+        var testSum = 0.0
+        var testSamples = 0
+        var announced = ""
+        @Volatile var ended = false
+        @Volatile var attachedAt = SystemClock.elapsedRealtime()
+    }
+
+    private class Engine(val context: Context) {
+        @Volatile var closing = false
         @Volatile var record: AudioRecord? = null
+        @Volatile var source = F.VOICE_COMMUNICATION
+        @Volatile var rate = 16000
+        @Volatile var silenced: String? = null
+        @Volatile var probing = false
+        var callback: AudioManager.AudioRecordingCallback? = null
+        var lastSoundAt = 0L
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "JayvisTalk-AudioRecord")
-    }
-    private var current: Session? = null
     private val lock = Object()
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "JayvisTalk-AudioRecord") }
+    @Volatile private var engine: Engine? = null
+    @Volatile private var listener: Listener? = null
+    private val flat = FlatAudioMonitor()
+    private var monitoring = false
 
-    fun start(
-        context: Context,
-        wakeMode: Boolean,
-        silenceMs: Long,
-        callbacks: Callbacks
-    ) {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        stop()
-        val session = Session()
-        current = session
-        val app = context.applicationContext
-        worker.execute { run(app, session, wakeMode, silenceMs, callbacks) }
+    fun start(context: Context, wakeMode: Boolean, silenceMs: Long, callbacks: Callbacks) {
+        checkMain()
+        attach(context.applicationContext, Listener(wakeMode, silenceMs, callbacks))
     }
 
-    /** Stops capture. The recording thread releases AudioRecord in its finally block. */
+    fun test(
+        context: Context,
+        done: (TestResult) -> Unit,
+        error: (String) -> Unit
+    ) {
+        checkMain()
+        val e = engine?.takeIf { !it.closing }
+        val l = Listener(false, 3000L, null, done, error)
+        attach(context.applicationContext, l, testOnly = true)
+        if (e == null) {
+            // The new engine opens the saved source without probing, so the test uses the current source.
+        }
+    }
+
+    private fun attach(context: Context, l: Listener, testOnly: Boolean = false) {
+        val previous = listener
+        previous?.ended = true
+        val now = SystemClock.elapsedRealtime()
+        if (previous == null && now - detachedAt > 1500L) {
+            // Time spent speaking or uploading must not count as microphone silence.
+            flat.pause(now)
+        }
+        listener = l
+        val e = engine
+        if (e == null || e.closing) {
+            val next = Engine(context)
+            engine = next
+            worker.execute { run(next, testOnly) }
+        }
+        if (!monitoring) {
+            monitoring = true
+            main.postDelayed(monitor, 500L)
+        }
+    }
+
+    /** Detach the current listener but keep the single recorder open for the next listening turn. */
     fun stop() {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val s = current ?: return
-        current = null
-        s.cancelled = true
+        checkMain()
+        val l = listener ?: return
+        // A service transition must not cancel an explicit microphone test.
+        if (l.testDone != null && testActive) return
+        l.ended = true
+        listener = null
+        detachedAt = SystemClock.elapsedRealtime()
+    }
+
+    /** Fully release the microphone (idle, service destruction, or optional Google speech). */
+    fun close() {
+        checkMain()
+        val l = listener
+        if (l?.testDone != null && testActive) return
+        l?.ended = true
+        listener = null
+        shutdownEngine()
+        flat.reset()
+    }
+
+    @Volatile private var testActive = false
+
+    fun beginTest(
+        context: Context,
+        done: (TestResult) -> Unit,
+        error: (String) -> Unit
+    ) {
+        checkMain()
+        testActive = false
+        stop()
+        testActive = true
+        test(context, done, error)
+    }
+
+    fun endTest() {
+        checkMain()
+        testActive = false
+        listener?.ended = true
+        listener = null
+    }
+
+    private fun shutdownEngine() {
+        val e = engine ?: return
+        engine = null
+        e.closing = true
         synchronized(lock) {
             try {
-                val r = s.record
+                val r = e.record
                 if (r != null && r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
             } catch (_: Exception) {
             }
@@ -70,91 +182,126 @@ object DirectAudioController {
     }
 
     fun afterRelease(block: () -> Unit) {
-        worker.execute { main.post(block) }
-    }
-
-    private fun post(s: Session, block: () -> Unit) {
-        main.post {
-            if (current === s && !s.cancelled) block()
+        worker.execute {
+            main.post(block)
         }
     }
 
-    /** Terminal event: release has already happened before this is posted. */
-    private fun finish(s: Session, block: () -> Unit) {
+    private var detachedAt = 0L
+
+    private fun checkMain() {
+        check(Looper.myLooper() == Looper.getMainLooper())
+    }
+
+    private fun post(l: Listener, block: () -> Unit) {
         main.post {
-            if (current === s && !s.cancelled) {
-                current = null
+            if (listener === l && !l.ended) block()
+        }
+    }
+
+    private fun finish(l: Listener, block: () -> Unit) {
+        main.post {
+            if (listener === l && !l.ended) {
+                l.ended = true
+                listener = null
+                detachedAt = SystemClock.elapsedRealtime()
                 block()
             }
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun bluetoothConnected(am: AudioManager): Boolean {
-        return try {
-            var found = am.isBluetoothScoOn
-            val bt = setOf(
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                26, // TYPE_BLE_HEADSET
-                27  // TYPE_BLE_SPEAKER
-            )
-            if (am.getDevices(AudioManager.GET_DEVICES_ALL).any { it.type in bt }) found = true
-            if (Build.VERSION.SDK_INT >= 31) {
-                val comm = am.communicationDevice
-                if (comm != null && comm.type in bt) found = true
-                if (am.availableCommunicationDevices.any { it.type in bt }) found = true
+    private val monitor = object : Runnable {
+        override fun run() {
+            val e = engine
+            val l = listener
+            if (e == null) {
+                monitoring = false
+                return
             }
-            found
-        } catch (_: Exception) {
-            false
+            val now = SystemClock.elapsedRealtime()
+            if (l == null && detachedAt > 0 && now - detachedAt > 1500L) flat.pause(now)
+            if (l != null && !l.ended && l.cb != null) {
+                flat.startIfNeeded(now)
+                if (flat.shouldReport(now)) {
+                    val silenced = e.silenced
+                    if (silenced != null) l.cb.onSilenced(silenced)
+                    l.cb.onSilentMic()
+                }
+            }
+            main.postDelayed(this, 250L)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bluetoothConnected(am: AudioManager): Boolean = try {
+        val bt = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            26, 27
+        )
+        var found = am.isBluetoothScoOn ||
+            am.getDevices(AudioManager.GET_DEVICES_ALL).any { it.type in bt }
+        if (Build.VERSION.SDK_INT >= 31) {
+            val comm = am.communicationDevice
+            if (comm != null && comm.type in bt) found = true
+            if (am.availableCommunicationDevices.any { it.type in bt }) found = true
+        }
+        found
+    } catch (_: Exception) {
+        false
     }
 
     @SuppressLint("MissingPermission")
-    private fun open(am: AudioManager, source: Int, bluetooth: Boolean): AudioRecord? {
-        var r: AudioRecord? = null
-        try {
-            val min = AudioRecord.getMinBufferSize(
-                AudioVad.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (min <= 0) return null
-            r = AudioRecord(
-                source,
-                AudioVad.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(min * 2, AudioVad.SAMPLE_RATE) // at least 0.5 s of buffer
-            )
-            if (r.state != AudioRecord.STATE_INITIALIZED) {
+    private fun open(e: Engine, am: AudioManager, source: Int, preferredRate: Int?, bluetooth: Boolean): Boolean {
+        val rates = (listOfNotNull(preferredRate) + F.RATES).distinct().filter { it in F.RATES }
+        for (rate in rates) {
+            if (e.closing) return false
+            var r: AudioRecord? = null
+            try {
+                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (min <= 0) continue
+                r = AudioRecord(
+                    source,
+                    rate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(min * 2, rate) // half a second of 16-bit mono
+                )
+                if (r.state != AudioRecord.STATE_INITIALIZED) {
+                    r.release()
+                    continue
+                }
+                if (bluetooth) {
+                    val builtin = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                    if (builtin != null) r.setPreferredDevice(builtin)
+                }
+                synchronized(lock) {
+                    if (e.closing) {
+                        r.release()
+                        return false
+                    }
+                    r.startRecording()
+                    if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        e.record = r
+                        e.source = source
+                        e.rate = rate
+                        e.silenced = null
+                        return true
+                    }
+                }
                 r.release()
-                return null
+            } catch (_: Exception) {
+                try { r?.release() } catch (_: Exception) {}
             }
-            if (bluetooth) {
-                val builtin = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-                if (builtin != null) r.setPreferredDevice(builtin)
-            }
-            synchronized(lock) {
-                r.startRecording()
-            }
-            if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                r.release()
-                return null
-            }
-            return r
-        } catch (_: Exception) {
-            try { r?.release() } catch (_: Exception) {}
-            return null
         }
+        return false
     }
 
-    private fun release(s: Session) {
+    private fun release(e: Engine) {
         synchronized(lock) {
-            val r = s.record
-            s.record = null
+            val r = e.record
+            e.record = null
             if (r != null) {
                 try {
                     if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
@@ -164,124 +311,346 @@ object DirectAudioController {
         }
     }
 
-    private fun run(
-        context: Context,
-        s: Session,
-        wakeMode: Boolean,
-        silenceMs: Long,
-        cb: Callbacks
-    ) {
-        if (s.cancelled) return
-        var terminal: (() -> Unit)? = null
+    private fun inspect(e: Engine, am: AudioManager, configs: List<AudioRecordingConfiguration>? = null) {
+        if (Build.VERSION.SDK_INT < 29 || e.closing) return
         try {
+            val r = e.record ?: return
+            val all = configs ?: am.activeRecordingConfigurations
+            val id = r.audioSessionId
+            val own = all.firstOrNull { it.clientAudioSessionId == id } ?: r.activeRecordingConfiguration
+            val isSilenced = own?.isClientSilenced == true
+            val message = if (isSilenced) {
+                val others = all.filter { it.clientAudioSessionId != id }
+                buildString {
+                    append(SILENCED_MESSAGE)
+                    if (others.isNotEmpty()) {
+                        append(" (other recording: ")
+                        append(others.joinToString(", ") { c ->
+                            F.name(c.clientAudioSource) +
+                                (c.audioDevice?.let { " / " + it.productName.toString() } ?: "")
+                        })
+                        append(")")
+                    } else {
+                        append(" (Android did not report another recording; microphone access may also be restricted)")
+                    }
+                }
+            } else null
+
+            val previous = e.silenced
+            e.silenced = message
+            if (message != null && message != previous) {
+                main.post {
+                    if (engine === e) {
+                        val l = listener
+                        if (l != null && !l.ended) l.cb?.onSilenced(message)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun run(e: Engine, testOnly: Boolean) {
+        val context = e.context
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val prefs = context.getSharedPreferences("jayvis_audio_capture", Context.MODE_PRIVATE)
+        try {
+            if (e.closing) return
             if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 throw IllegalStateException("Microphone permission missing")
             }
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (_: Exception) {}
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val bluetooth = bluetoothConnected(am)
-            val otherRecording = try { am.activeRecordingConfigurations.isNotEmpty() } catch (_: Exception) { false }
+            val saved = prefs.getInt("source", -1).takeIf { it in F.SOURCES }
+            val savedRate = prefs.getInt("rate", 16000)
+            var order = F.order(saved)
+            var index = -1
 
-            var source = MediaRecorder.AudioSource.VOICE_RECOGNITION
-            var opened = open(am, source, bluetooth)
-            if (opened == null && !s.cancelled) {
-                source = MediaRecorder.AudioSource.MIC
-                opened = open(am, source, bluetooth)
-            }
-            if (opened == null) throw IllegalStateException("Could not open the phone microphone")
-            synchronized(lock) { s.record = opened }
-            if (s.cancelled) return
-
-            fun describe(): String {
-                val src = if (source == MediaRecorder.AudioSource.VOICE_RECOGNITION) "direct mic" else "direct mic (MIC)"
-                return src + (if (bluetooth) ", built-in mic; Bluetooth connected" else "")
-            }
-            post(s) {
-                cb.onStarted(describe() + if (otherRecording) "\nAnother app may already be recording" else "")
-            }
-
-            var vad = AudioVad(wakeMode, silenceMs)
-            val buffer = ShortArray(320) // 20 ms
-            var lastLevelAt = 0L
-            var triedFallback = source == MediaRecorder.AudioSource.MIC
-
-            while (!s.cancelled) {
-                val r = s.record ?: break
-                val n = try {
-                    r.read(buffer, 0, buffer.size)
-                } catch (e: Exception) {
-                    if (s.cancelled) break else throw e
+            fun nextSource(): Boolean {
+                release(e)
+                while (++index < order.size && !e.closing) {
+                    val s = order[index]
+                    if (open(e, am, s, if (s == saved) savedRate else null, bluetooth)) return true
                 }
-                if (s.cancelled) break
+                return false
+            }
 
-                if (n < 0) {
-                    if (!triedFallback) {
-                        triedFallback = true
-                        release(s)
-                        source = MediaRecorder.AudioSource.MIC
-                        val fallback = open(am, source, bluetooth)
-                            ?: throw IllegalStateException("Microphone read failed (" + n + ")")
-                        synchronized(lock) { s.record = fallback }
-                        vad = AudioVad(wakeMode, silenceMs)
-                        post(s) { cb.onStarted(describe()) }
-                        continue
+            if (!nextSource()) {
+                if (e.closing) return
+                throw IllegalStateException("Could not open the phone microphone")
+            }
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cb = object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                        inspect(e, am, configs)
                     }
-                    throw IllegalStateException("Microphone read failed (" + n + ")")
                 }
-                if (n == 0) {
-                    Thread.sleep(10)
+                e.callback = cb
+                am.registerAudioRecordingCallback(cb, main)
+            }
+
+            var probing = !testOnly
+            e.probing = probing
+            var probeStarted = SystemClock.elapsedRealtime()
+            var probePeak = 0
+            var exhausted = false
+            var resampler = AudioResampler(e.rate)
+            var input = ShortArray(e.rate / 50)
+            val converted = ShortArray(320)
+            var convertedCount = 0
+            var lastStats = 0L
+            var lastInspect = 0L
+            var windowPeak = 0
+            var silentSince = SystemClock.elapsedRealtime()
+            var active: Listener? = null
+
+            fun descriptor(): String = F.label(e.source, e.rate, windowPeak)
+
+            fun remember() {
+                if (prefs.getInt("source", -1) != e.source || prefs.getInt("rate", 0) != e.rate) {
+                    prefs.edit().putInt("source", e.source).putInt("rate", e.rate).apply()
+                }
+            }
+
+            fun switchSource(): Boolean {
+
+                if (!nextSource()) {
+                    if (e.closing) return false
+                    // All candidates failed to open or were silent. Keep one recorder open.
+                    exhausted = true
+                    probing = false
+                    order = F.order(saved)
+                    // nextSource releases the existing recorder first.
+                    index = -1
+                    if (!nextSource()) throw IllegalStateException("Could not open the phone microphone")
+                }
+                resampler = AudioResampler(e.rate)
+                input = ShortArray(e.rate / 50)
+                convertedCount = 0
+                probeStarted = SystemClock.elapsedRealtime()
+                probePeak = 0
+                windowPeak = 0
+                silentSince = SystemClock.elapsedRealtime()
+                return true
+            }
+
+            while (!e.closing) {
+                val r = e.record ?: break
+                // Fill a 20 ms frame using blocking reads.
+                var filled = 0
+                var readError = 0
+                while (filled < input.size && !e.closing) {
+                    val n = r.read(input, filled, input.size - filled, AudioRecord.READ_BLOCKING)
+                    if (n < 0) {
+                        readError = n
+                        break
+                    }
+                    if (n == 0) {
+                        Thread.sleep(5)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - probeStarted > 10000L && probing) break
+                        // Let diagnostics and source fallback run even if the device returns no data.
+                        break
+                    }
+                    filled += n
+                }
+                if (e.closing) break
+                val now = SystemClock.elapsedRealtime()
+
+                if (readError != 0) {
+                    if (listener?.testDone != null) throw IllegalStateException("Microphone read failed (" + readError + ")")
+                    if (!probing) {
+                        probing = true
+                    }
+                    if (exhausted || index >= order.size - 1) {
+                        throw IllegalStateException("Microphone read failed (" + readError + ")")
+                    }
+                    switchSource()
                     continue
                 }
 
-                val event = vad.process(buffer, n)
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastLevelAt >= 80L) {
-                    lastLevelAt = now
-                    val level = vad.level
-                    post(s) { cb.onLevel(level) }
+                if (now - lastInspect >= 500L) {
+                    lastInspect = now
+                    inspect(e, am)
                 }
 
-                when (event) {
-                    is AudioVad.Event.None -> {}
-                    is AudioVad.Event.SpeechStart -> post(s) { cb.onSpeechStart() }
-                    is AudioVad.Event.SilentMic -> {
-                        if (!triedFallback && !vad.inSpeech) {
-                            post(s) { cb.onSilentMic() }
-                            // VOICE_RECOGNITION gave nothing usable; try the standard microphone.
-                            triedFallback = true
-                            release(s)
-                            source = MediaRecorder.AudioSource.MIC
-                            val fallback = open(am, source, bluetooth)
-                            if (fallback != null) {
-                                synchronized(lock) { s.record = fallback }
-                                post(s) { cb.onStarted(describe()) }
-                                continue
-                            }
-                            post(s) { cb.onSilentMic() }
-                            throw IllegalStateException(AudioVad.NO_SOUND_MESSAGE)
+                val peak = F.peak(input, filled)
+                windowPeak = maxOf(windowPeak, peak)
+                if (peak >= F.MIN_PEAK && e.silenced == null) {
+                    silentSince = now
+                    if (now - e.lastSoundAt >= 100L) {
+                        e.lastSoundAt = now
+                        main.post { if (engine === e) flat.sound(now) }
+                    }
+                }
+
+                val l = listener
+                if (l !== active) {
+                    active = l
+                    convertedCount = 0
+                }
+
+                if (l?.testDone != null) {
+                    // Record exactly the currently selected source for three seconds.
+                    var remaining = AudioVad.SAMPLE_RATE * 3 - l.testSamples
+                    val out = resampler.convert(input, filled)
+                    if (remaining > out.size) remaining = out.size
+                    for (i in 0 until remaining) {
+                        val v = out[i].toInt()
+                        l.test.write(v and 0xff)
+                        l.test.write((v shr 8) and 0xff)
+                    }
+                    l.testSamples += remaining
+                    l.testPeak = maxOf(l.testPeak, peak)
+                    for (i in 0 until remaining) {
+                        val v = out[i].toDouble()
+                        l.testSum += v * v
+                    }
+                    val level = AudioVad.levelOf(F.rms(input, filled))
+                    if (now - lastStats >= 80L) {
+                        lastStats = now
+                        main.post { JayvisRuntimeBus.updateLevel(level) }
+                    }
+                    if (l.testSamples >= AudioVad.SAMPLE_RATE * 3) {
+                        val rms = kotlin.math.sqrt(l.testSum / l.testSamples).toInt()
+                        val result = TestResult(
+                            WavEncoder.encode(l.test.toByteArray()),
+                            F.name(e.source), e.rate, l.testPeak, rms, e.silenced
+                        )
+                        finish(l) { l.testDone.invoke(result) }
+                    }
+                    continue
+                }
+
+                if (probing) {
+                    probePeak = maxOf(probePeak, peak)
+                    if (now - probeStarted >= F.PROBE_MS) {
+                        if (probePeak >= F.MIN_PEAK && e.silenced == null) {
+                            probing = false
+                            remember()
+                        } else if (index < order.size - 1) {
+                            switchSource()
+                            e.probing = probing
+                            continue
+                        } else {
+                            probing = false
+                            exhausted = true
+                            if (saved != null) prefs.edit().remove("source").remove("rate").apply()
                         }
-                        post(s) { cb.onSilentMic() }
                     }
-                    is AudioVad.Event.Timeout -> {
-                        terminal = { cb.onTimeout() }
-                        break
+                } else if (peak >= F.MIN_PEAK && e.silenced == null) {
+                    if (exhausted || prefs.getInt("source", -1) != e.source) {
+                        remember()
+                        exhausted = false
                     }
-                    is AudioVad.Event.Utterance -> {
-                        val wav = event.wav
-                        terminal = { cb.onUtterance(wav) }
-                        break
+                } else if (!exhausted && l != null && now - silentSince >= 4000L) {
+                    // The previously working source stopped delivering sound. Try the other sources once.
+                    val current = e.source
+                    order = listOf(current) + F.SOURCES.filter { it != current }
+                    index = 0
+                    probing = true
+                    switchSource()
+                    e.probing = probing
+                    continue
+                }
+                e.probing = probing
+
+                if (l == null || l.ended) continue
+
+                val desc = descriptor()
+                val sourceKey = F.name(e.source) + ":" + e.rate
+                if (l.announced != sourceKey) {
+                    l.announced = sourceKey
+                    post(l) {
+                        l.cb?.onStarted(desc)
+                        e.silenced?.let { l.cb?.onSilenced(it) }
+                    }
+                }
+
+                val out = resampler.convert(input, filled)
+                var terminal = false
+                for (sample in out) {
+                    converted[convertedCount++] = sample
+                    if (convertedCount < converted.size) continue
+                    convertedCount = 0
+                    if (l.ended) break
+                    when (val event = l.vad.process(converted, converted.size)) {
+                        is AudioVad.Event.None -> {}
+                        // The controller's wall-clock monitor reports silence across all sources.
+                        is AudioVad.Event.SilentMic -> {}
+                        is AudioVad.Event.SpeechStart -> post(l) { l.cb?.onSpeechStart() }
+                        is AudioVad.Event.Timeout -> {
+                            if (probing) {
+                                l.vad.extendSilence()
+                            } else {
+                            l.ended = true
+                            terminal = true
+                            finishEnded(l) { l.cb?.onTimeout() }
+                            }
+                        }
+                        is AudioVad.Event.Utterance -> {
+                            l.ended = true
+                            terminal = true
+                            val wav = event.wav
+                            finishEnded(l) { l.cb?.onUtterance(wav) }
+                        }
+                    }
+                    if (terminal) break
+                }
+
+                if (!terminal && now - lastStats >= 80L) {
+                    lastStats = now
+                    val level = AudioVad.levelOf(F.rms(input, filled))
+                    post(l) {
+                        JayvisRuntimeBus.updateLevel(level)
+                    }
+                }
+                if (now - lastDescribe >= 500L) {
+                    lastDescribe = now
+                    val d = descriptor()
+                    post(l) { l.cb?.onLevelStats(d) }
+                    windowPeak = 0
+                }
+            }
+        } catch (ex: Exception) {
+            release(e)
+            if (!e.closing) {
+                val msg = ex.message ?: ex.javaClass.simpleName
+                main.post {
+                    if (engine === e) {
+                        engine = null
+                        e.closing = true
+                        val l = listener
+                        listener = null
+                        if (l != null) {
+                            l.ended = true
+                            if (l.testError != null) l.testError.invoke(msg) else l.cb?.onError(msg)
+                        }
                     }
                 }
             }
-        } catch (e: Exception) {
-            if (!s.cancelled) {
-                val msg = e.message ?: e.javaClass.simpleName
-                terminal = { cb.onError(msg) }
-            }
         } finally {
-            release(s)
+            // Release before any queued error callback can be observed by another recorder.
+            release(e)
+            if (Build.VERSION.SDK_INT >= 29) {
+                try { e.callback?.let { am.unregisterAudioRecordingCallback(it) } } catch (_: Exception) {}
+            }
+            e.closing = true
         }
-        val done = terminal
-        if (done != null && !s.cancelled) finish(s, done)
     }
+
+    private var lastDescribe = 0L
+
+    private fun finishEnded(l: Listener, block: () -> Unit) {
+        main.post {
+            if (listener === l) {
+                listener = null
+                detachedAt = SystemClock.elapsedRealtime()
+                block()
+            }
+        }
+    }
+
+    const val SILENCED_MESSAGE = "Mic silenced by Android: another app has priority"
 }

@@ -32,6 +32,10 @@ class AudioVad(
     private var flatReported = false
     private var rollingMin = Int.MAX_VALUE
     private var rollingMax = Int.MIN_VALUE
+    fun extendSilence() {
+        idleMs = max(0L, initialSilenceMs - 1000L)
+    }
+
     private val preRoll = ArrayDeque<ByteArray>()
     private var clip = ByteArrayOutputStream()
 
@@ -150,7 +154,7 @@ class AudioVad(
             if (rms <= 0.0) return 0
             val db = 20.0 * log10(rms / 32768.0)
             // -60 dBFS -> 0, -10 dBFS -> 100
-            return (((db + 60.0) / 50.0) * 100.0).toInt().coerceIn(0, 100)
+            return (((db + 70.0) / 55.0) * 100.0).toInt().coerceIn(0, 100)
         }
     }
 }

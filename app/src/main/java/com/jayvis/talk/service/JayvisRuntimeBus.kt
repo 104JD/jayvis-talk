@@ -15,7 +15,8 @@ data class AssistantUiSnapshot(
     val todayReminders: List<DayReminder> = emptyList(),
     val serviceRunning: Boolean = false,
     val lastError: String = "",
-    val micTrail: String = "Mic: not started"
+    val micTrail: String = "Mic: not started",
+    val micTest: String = ""
 )
 
 object JayvisRuntimeBus {

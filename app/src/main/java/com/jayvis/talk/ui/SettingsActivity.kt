@@ -33,6 +33,17 @@ class SettingsActivity : Activity() {
     private lateinit var alwaysListenSwitch: Switch
     private lateinit var wakeSwitch: Switch
     private lateinit var googleSpeechSwitch: Switch
+    private var micTestUi: MicTestUi? = null
+
+    override fun onStart() {
+        super.onStart()
+        micTestUi?.start()
+    }
+
+    override fun onStop() {
+        micTestUi?.stop()
+        super.onStop()
+    }
     private lateinit var reliabilitySummary: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +58,7 @@ class SettingsActivity : Activity() {
         alwaysListenSwitch = findViewById(R.id.alwaysListenSwitch)
         wakeSwitch = findViewById(R.id.wakePhraseSwitch)
         googleSpeechSwitch = findViewById(R.id.googleSpeechSwitch)
+        micTestUi = MicTestUi(this, R.id.googleSpeechSwitch)
         reliabilitySummary = findViewById(R.id.reliabilitySummary)
 
         apiKeyInput.setText(prefs.apiKey)

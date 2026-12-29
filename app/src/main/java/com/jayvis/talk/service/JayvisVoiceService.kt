@@ -120,7 +120,19 @@ class JayvisVoiceService : Service() {
         stateMachine.alwaysListenInForeground = prefs.alwaysListenInApp
         stateMachine.wakePhraseEnabled = prefs.wakePhraseEnabled
 
+        if (micTesting) {
+            when (intent?.action) {
+                ACTION_SPEAK_REMINDER, ACTION_START_CONVERSATION, ACTION_BARGE_IN, ACTION_STOP_AND_STANDBY -> {
+                    cancelMicTest()
+                    JayvisRuntimeBus.update { it.copy(micTest = "Mic test stopped") }
+                }
+                else -> return START_STICKY
+            }
+        }
+
         when (intent?.action) {
+            ACTION_TEST_MIC -> startMicTest()
+
             ACTION_SPEAK_REMINDER -> {
                 if (recovery.paused) {
                     recovery.reset()
@@ -266,6 +278,7 @@ class JayvisVoiceService : Service() {
 
                 is AssistantAction.GoIdle -> {
                     stopRecognizerNow()
+                    DirectAudioController.close()
                     releaseWakeLock()
                     updateNotification("Jayvis is ready • Open the app to talk")
                 }
@@ -388,7 +401,7 @@ class JayvisVoiceService : Service() {
                 if (stale()) return
                 val parts = description.split("\n", limit = 2)
                 if (!sessionReady) directStartedMs = SystemClock.elapsedRealtime()
-                trail.start(isWakeMode, parts[0])
+                trail.updateBackend(parts[0])
                 if (parts.size > 1) trail.setNote(parts[1])
                 sessionReady = true
                 trail.add("ready")
@@ -409,17 +422,29 @@ class JayvisVoiceService : Service() {
                 if (!isWakeMode) directWaitedMs += maxOf(0L, directSpeechAtMs - directStartedMs)
                 trail.add("hearing")
                 publishTrail()
-                if (JayvisRuntimeBus.snapshot.lastError.contains(com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE)) {
+                val err = JayvisRuntimeBus.snapshot.lastError
+                if (err.contains(com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE) ||
+                    err.contains(DirectAudioController.SILENCED_MESSAGE)) {
                     JayvisRuntimeBus.update { it.copy(lastError = "") }
+                    directWarningAt = 0L
                 }
+            }
+
+            override fun onLevelStats(description: String) {
+                if (stale()) return
+                trail.updateBackend(description)
+                publishTrail()
+            }
+
+            override fun onSilenced(message: String) {
+                if (stale()) return
+                setLastError(message)
+                JayvisRuntimeBus.update { it.copy(statusText = message) }
             }
 
             override fun onSilentMic() {
                 if (stale()) return
-                setLastError(com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE)
-                trail.add("no sound")
-                publishTrail()
-                JayvisRuntimeBus.update { it.copy(statusText = com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE) }
+                warnDirectSilentMic()
             }
 
             override fun onTimeout() {
@@ -483,15 +508,11 @@ class JayvisVoiceService : Service() {
                     val now = SystemClock.elapsedRealtime()
                     val notReady = !sessionReady && now - sessionStartedAtMs > 6000L
                     val conversationStuck = !isWakeMode && sessionReady &&
-                        now - directStartedMs > remaining + com.jayvis.talk.core.AudioVad.MAX_UTTERANCE_MS + 3000L
+                        now - directStartedMs > remaining + com.jayvis.talk.core.AudioVad.MAX_UTTERANCE_MS + 15000L
                     if (notReady || conversationStuck) {
                         destroyRecognizer()
-                        setLastError(com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE)
-                        if (stateMachine.state == AssistantState.LISTENING) {
-                            applyTransition(stateMachine.onListeningSilence())
-                        } else if (stateMachine.state == AssistantState.WAKE_LISTENING) {
-                            scheduleRestart(10_000L)
-                        }
+                        DirectAudioController.close()
+                        warnDirectSilentMic(force = true)
                         return
                     }
                     watchdog = this
@@ -508,6 +529,139 @@ class JayvisVoiceService : Service() {
         } else {
             arm.run()
         }
+    }
+
+    private var micTesting = false
+    private var micTestId = 0
+    private var micTestPlayer: android.media.MediaPlayer? = null
+    private var directWarningAt = 0L
+
+    private fun warnDirectSilentMic(force: Boolean = false) {
+        val existing = JayvisRuntimeBus.snapshot.lastError
+        val message = if (existing.contains(DirectAudioController.SILENCED_MESSAGE)) {
+            existing.substringAfter(" • ", existing)
+        } else {
+            com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE
+        }
+        setLastError(message)
+        trail.add("no sound")
+        publishTrail()
+
+        val now = SystemClock.elapsedRealtime()
+        if (!force && directWarningAt != 0L && now - directWarningAt < 60_000L) {
+            JayvisRuntimeBus.update { it.copy(statusText = message) }
+            return
+        }
+        directWarningAt = now
+        stopRecognizerNow()
+        cancelPendingListenAfterSpeech()
+        stateMachine.onSilentMicWarning()
+        updateUiForState(stateMachine.state)
+        JayvisRuntimeBus.update { it.copy(statusText = message, lastJayvisText = message) }
+        tts.speak(text = message, preferredLanguage = "en-IN", boostAlarmVolume = false) {
+            cancelPendingListenAfterSpeech()
+            val r = Runnable {
+                pendingListenAfterSpeech = null
+                if (!micTesting) applyTransition(stateMachine.onSilentMicWarningFinished())
+            }
+            pendingListenAfterSpeech = r
+            mainHandler.postDelayed(r, ListenLoopPolicy.POST_TTS_GAP_MS)
+        }
+    }
+
+    private fun startMicTest() {
+        if (micTesting) return
+        cancelPendingListenAfterSpeech()
+        tts.stop()
+        stopRecognizerNow()
+        stateMachine.returnToStandby()
+        if (!hasMicPermission()) {
+            JayvisRuntimeBus.update { it.copy(micTest = "Microphone permission missing") }
+            applyTransition(stateMachine.returnToStandby())
+            return
+        }
+        micTesting = true
+        val id = ++micTestId
+        acquireWakeLock(30_000L)
+        JayvisRuntimeBus.update { it.copy(micTest = "Testing mic: speak now for 3 seconds…", statusText = "Testing microphone…") }
+
+        // The optional Google recognizer may still be releasing the microphone.
+        val wait = RecognizerController.cooldownRemainingMs()
+        val begin = Runnable {
+            if (!micTesting || id != micTestId) return@Runnable
+            DirectAudioController.beginTest(
+                this,
+                done = { result ->
+                    if (id != micTestId || !micTesting) return@beginTest
+                    val rate = if (result.rate % 1000 == 0) (result.rate / 1000).toString() + "k" else result.rate.toString() + " Hz"
+                    val numbers = "Source: " + result.source + " " + rate +
+                        " • Peak: " + result.peak + " • RMS: " + result.rms
+                    val extra = result.silenced?.let { "\n" + it }
+                        ?: if (result.peak < com.jayvis.talk.core.AudioCaptureFormat.MIN_PEAK)
+                            "\n" + com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE else ""
+                    // Silence-free playback: detach listening; the controller discards audio while no listener is attached.
+                    DirectAudioController.endTest()
+                    JayvisRuntimeBus.updateLevel(0)
+                    JayvisRuntimeBus.update { it.copy(micTest = numbers + extra + "\nPlaying back…") }
+                    playMicTest(id, result.wav, numbers + extra)
+                },
+                error = { message ->
+                    if (id == micTestId && micTesting) {
+                        finishMicTest("Mic test failed: " + message)
+                    }
+                }
+            )
+            mainHandler.postDelayed({
+                if (micTesting && id == micTestId) {
+                    finishMicTest("Mic test timed out. " + com.jayvis.talk.core.AudioVad.NO_SOUND_MESSAGE)
+                }
+            }, 12_000L)
+        }
+        if (wait > 0L) mainHandler.postDelayed(begin, wait) else begin.run()
+    }
+
+    private fun playMicTest(id: Int, wav: ByteArray, summary: String) {
+        try {
+            val file = java.io.File(cacheDir, "mic-test.wav")
+            file.writeBytes(wav)
+            val player = android.media.MediaPlayer()
+            micTestPlayer = player
+            player.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            player.setDataSource(file.absolutePath)
+            player.setOnCompletionListener {
+                if (micTesting && id == micTestId) finishMicTest(summary + "\nPlayback finished")
+            }
+            player.setOnErrorListener { _, _, _ ->
+                if (micTesting && id == micTestId) finishMicTest(summary + "\nPlayback failed")
+                true
+            }
+            player.prepare()
+            player.start()
+        } catch (e: Exception) {
+            finishMicTest(summary + "\nPlayback failed: " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun cancelMicTest() {
+        if (!micTesting) return
+        micTesting = false
+        micTestId++
+        DirectAudioController.endTest()
+        try { micTestPlayer?.release() } catch (_: Exception) {}
+        micTestPlayer = null
+        try { java.io.File(cacheDir, "mic-test.wav").delete() } catch (_: Exception) {}
+        JayvisRuntimeBus.updateLevel(0)
+    }
+
+    private fun finishMicTest(message: String) {
+        cancelMicTest()
+        JayvisRuntimeBus.update { it.copy(micTest = message) }
+        applyTransition(stateMachine.returnToStandby())
     }
 
     private fun startsTrail(isWakeMode: Boolean) {
@@ -677,10 +831,12 @@ class JayvisVoiceService : Service() {
             return
         }
         destroyRecognizer()
+        if (micTesting) return
         if (!prefs.useGoogleSpeechEngine) {
             beginDirectSession(isWakeMode)
             return
         }
+        DirectAudioController.close()
         if (recovery.paused) {
             showPaused()
             return
@@ -1317,7 +1473,9 @@ class JayvisVoiceService : Service() {
 
     override fun onDestroy() {
         cancelPendingListenAfterSpeech()
+        cancelMicTest()
         stopRecognizerNow()
+        DirectAudioController.close()
         BeepSilencer.restore(this)
         tts.shutdown()
         releaseWakeLock()
@@ -1340,5 +1498,6 @@ class JayvisVoiceService : Service() {
         const val ACTION_SPEAK_REMINDER = "com.jayvis.talk.ACTION_SPEAK_REMINDER"
         const val ACTION_SYNC_NOW = "com.jayvis.talk.ACTION_SYNC_NOW"
         const val ACTION_REFRESH_SETTINGS = "com.jayvis.talk.ACTION_REFRESH_SETTINGS"
+        const val ACTION_TEST_MIC = "com.jayvis.talk.ACTION_TEST_MIC"
     }
 }

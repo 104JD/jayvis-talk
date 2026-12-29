@@ -183,7 +183,7 @@
                 android:layout_weight="1"
                 android:max="100"
                 android:progress="0"
-                android:progressTint="@color/vivid_turquoise"
+                android:progressTint="@color/vivid_orange"
                 android:progressBackgroundTint="@color/pastel_aqua"
                 android:contentDescription="Microphone level" />
         </LinearLayout>
@@ -194,8 +194,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:gravity="center"
-            android:maxLines="3"
-            android:ellipsize="start"
+            android:maxLines="4"
             android:text="Mic: not started"
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
