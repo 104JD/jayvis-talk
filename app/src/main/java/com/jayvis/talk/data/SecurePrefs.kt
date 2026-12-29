@@ -67,6 +67,12 @@ class SecurePrefs(context: Context) {
             prefs.edit().putBoolean(KEY_WAKE_PHRASE, value).apply()
         }
 
+    var useGoogleSpeechEngine: Boolean
+        get() = prefs.getBoolean("use_google_speech_engine", false)
+        set(value) {
+            prefs.edit().putBoolean("use_google_speech_engine", value).apply()
+        }
+
     var lastCalendarSyncEpochMs: Long
         get() = prefs.getLong(KEY_LAST_SYNC, 0L)
         set(value) {

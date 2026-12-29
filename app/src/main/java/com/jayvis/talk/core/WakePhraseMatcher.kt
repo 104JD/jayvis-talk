@@ -27,13 +27,18 @@ object WakePhraseMatcher {
         return WakeMatch(matched = true, trailingQuery = after)
     }
 
+    private fun cleanCommand(text: String): String =
+        text.trim().replace(",", "").replace("’", "'").trimEnd('।', '.', '!', '?', ' ')
+
     fun isPlayIntent(transcript: String): Boolean {
-        if (transcript.isBlank()) return false
-        return PLAY_INTENT_REGEX.matches(transcript.trim())
+        val clean = cleanCommand(transcript)
+        if (clean.isBlank()) return false
+        return PLAY_INTENT_REGEX.matches(clean) || clean == "प्ले" || clean == "हाँ, प्ले करो"
     }
 
     fun isStopIntent(transcript: String): Boolean {
-        if (transcript.isBlank()) return false
-        return STOP_INTENT_REGEX.matches(transcript.trim())
+        val clean = cleanCommand(transcript)
+        if (clean.isBlank()) return false
+        return STOP_INTENT_REGEX.matches(clean)
     }
 }

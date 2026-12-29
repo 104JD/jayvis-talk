@@ -32,6 +32,7 @@ class SettingsActivity : Activity() {
     private lateinit var langGroup: RadioGroup
     private lateinit var alwaysListenSwitch: Switch
     private lateinit var wakeSwitch: Switch
+    private lateinit var googleSpeechSwitch: Switch
     private lateinit var reliabilitySummary: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,12 +46,14 @@ class SettingsActivity : Activity() {
         langGroup = findViewById(R.id.langRadioGroup)
         alwaysListenSwitch = findViewById(R.id.alwaysListenSwitch)
         wakeSwitch = findViewById(R.id.wakePhraseSwitch)
+        googleSpeechSwitch = findViewById(R.id.googleSpeechSwitch)
         reliabilitySummary = findViewById(R.id.reliabilitySummary)
 
         apiKeyInput.setText(prefs.apiKey)
         modelInput.setText(prefs.modelName)
         alwaysListenSwitch.isChecked = prefs.alwaysListenInApp
         wakeSwitch.isChecked = prefs.wakePhraseEnabled
+        googleSpeechSwitch.isChecked = prefs.useGoogleSpeechEngine
 
         when (prefs.languageMode) {
             "en-IN" -> langGroup.check(R.id.radioEnIn)
@@ -75,6 +78,7 @@ class SettingsActivity : Activity() {
             }
             prefs.alwaysListenInApp = alwaysListenSwitch.isChecked
             prefs.wakePhraseEnabled = wakeSwitch.isChecked
+            prefs.useGoogleSpeechEngine = googleSpeechSwitch.isChecked
 
             sendServiceAction(JayvisVoiceService.ACTION_REFRESH_SETTINGS)
             Toast.makeText(this, "Saved securely!", Toast.LENGTH_SHORT).show()

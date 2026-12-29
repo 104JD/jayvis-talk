@@ -47,6 +47,8 @@ object RecognizerController {
     private var nextAllowedAt = 0L
     private var appContext: Context? = null
 
+    fun cooldownRemainingMs(): Long = maxOf(0L, nextAllowedAt - SystemClock.elapsedRealtime())
+
     val activeCount: Int get() = if (recognizer == null) 0 else 1
 
     private fun checkMain() {

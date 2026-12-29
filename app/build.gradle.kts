@@ -18,8 +18,8 @@ android {
         applicationId = "com.jayvis.talk"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.1.0"
     }
 
     signingConfigs {

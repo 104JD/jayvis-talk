@@ -167,6 +167,22 @@
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
 
+            <Switch
+                android:id="@+id/googleSpeechSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Use Google speech engine"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Leave this off to record directly and send short voice clips to Gemini."
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

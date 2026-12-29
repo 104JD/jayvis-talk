@@ -1,6 +1,6 @@
 # Jayvis Talk
 
-A zero-touch, hands-free Android voice assistant and Chief of Staff powered by the Google Gemini API free tier, Android SpeechRecognizer, and Android TextToSpeech.
+A zero-touch, hands-free Android voice assistant and Chief of Staff powered by the Google Gemini API free tier, direct microphone recording, and Android TextToSpeech. Google's speech engine is an optional fallback in Settings.
 
 ## Highlights
 - **Zero-touch reminders + auto-listen:** Reads today's `[jayvis-day]` calendar event (`HH:MM | text [optional URL]`), schedules exact alarms, raises `USAGE_ALARM` volume to max while speaking, restores volume, and immediately listens (~18 s) with no button press.

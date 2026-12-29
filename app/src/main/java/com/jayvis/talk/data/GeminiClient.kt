@@ -24,7 +24,9 @@ class GeminiClient {
         model: String,
         systemPrompt: String,
         history: List<ChatTurn>,
-        userMessage: String
+        userMessage: String,
+        wav: ByteArray? = null,
+        wakeCheck: Boolean = false
     ): GeminiResult {
         if (apiKey.isBlank()) {
             return GeminiResult.Failure(
@@ -40,7 +42,7 @@ class GeminiClient {
             .distinct()
         var last: GeminiResult = GeminiResult.Failure("Sorry Jaya, I couldn't reach Gemini.", "no model tried")
         for (m in candidates) {
-            val r = callModel(apiKey, m, systemPrompt, history, userMessage)
+            val r = callModel(apiKey, m, systemPrompt, history, userMessage, wav, wakeCheck)
             if (r is GeminiResult.Success) return r
             last = r
             val d = (r as GeminiResult.Failure).detail
@@ -56,7 +58,9 @@ class GeminiClient {
         model: String,
         systemPrompt: String,
         history: List<ChatTurn>,
-        userMessage: String
+        userMessage: String,
+        wav: ByteArray? = null,
+        wakeCheck: Boolean = false
     ): GeminiResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -78,10 +82,21 @@ class GeminiClient {
                     }
                 )
             }
+            val userParts = JSONArray().put(JSONObject().put("text", userMessage))
+            if (wav != null) {
+                userParts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "audio/wav")
+                            .put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP))
+                    )
+                )
+            }
             contents.put(
                 JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                    put("parts", userParts)
                 }
             )
 
@@ -94,7 +109,7 @@ class GeminiClient {
                     "system_instruction",
                     JSONObject().put(
                         "parts",
-                        JSONArray().put(JSONObject().put("text", systemPrompt))
+                        JSONArray().put(JSONObject().put("text", if (wav != null) listOfNotNull(systemPrompt, com.jayvis.talk.core.AudioPrompt.FORMAT, if (wakeCheck) com.jayvis.talk.core.AudioPrompt.WAKE else null).joinToString(System.lineSeparator()) else systemPrompt))
                     )
                 )
                 put("contents", contents)
@@ -102,7 +117,12 @@ class GeminiClient {
                     "generationConfig",
                     JSONObject().apply {
                         put("temperature", 0.75)
-                        put("maxOutputTokens", if (isStoryRequest) 800 else 320)
+                        if (wav != null) {
+                            put("maxOutputTokens", 2048)
+                            put("responseMimeType", "application/json")
+                        } else {
+                            put("maxOutputTokens", if (isStoryRequest) 800 else 320)
+                        }
                     }
                 )
             }

@@ -162,6 +162,17 @@ class ConversationStateMachine(
         )
     }
 
+    /** A recorded clip is being sent directly to Gemini. */
+    fun onDirectAudioCaptured(): StateTransition {
+        state = AssistantState.THINKING
+        return StateTransition(state, emptyList())
+    }
+
+    fun onDirectAudioUnclear(): StateTransition {
+        state = AssistantState.LISTENING
+        return StateTransition(state, emptyList())
+    }
+
     fun onLlmReply(replyText: String): StateTransition {
         state = AssistantState.SPEAKING
         return StateTransition(
