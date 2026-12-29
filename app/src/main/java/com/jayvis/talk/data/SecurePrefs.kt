@@ -38,7 +38,12 @@ class SecurePrefs(context: Context) {
         }
 
     var modelName: String
-        get() = prefs.getString(KEY_MODEL, DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
+        get() {
+            val saved = prefs.getString(KEY_MODEL, DEFAULT_MODEL).orEmpty().trim()
+            // v1.0.0 default; retired models are routed/removed by Google, so move to a current flash model.
+            if (saved.isEmpty() || saved in RETIRED_DEFAULTS) return DEFAULT_MODEL
+            return saved
+        }
         set(value) {
             prefs.edit().putString(KEY_MODEL, value.trim().ifBlank { DEFAULT_MODEL }).apply()
         }
@@ -110,8 +115,10 @@ class SecurePrefs(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
-        const val FALLBACK_MODEL = "gemini-2.0-flash"
+        const val DEFAULT_MODEL = "gemini-3.6-flash"
+        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        val MODEL_FALLBACKS = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest")
+        private val RETIRED_DEFAULTS = setOf("gemini-2.5-flash", "gemini-2.0-flash")
         private const val KEY_API = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
         private const val KEY_LANG = "language_mode"

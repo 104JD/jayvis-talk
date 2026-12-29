@@ -13,7 +13,8 @@ data class AssistantUiSnapshot(
     val lastJayvisText: String = "",
     val activeReminder: DayReminder? = null,
     val todayReminders: List<DayReminder> = emptyList(),
-    val serviceRunning: Boolean = false
+    val serviceRunning: Boolean = false,
+    val lastError: String = ""
 )
 
 object JayvisRuntimeBus {

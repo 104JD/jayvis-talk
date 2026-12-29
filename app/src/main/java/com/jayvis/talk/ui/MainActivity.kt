@@ -28,6 +28,7 @@ class MainActivity : Activity() {
 
     private lateinit var greetingText: TextView
     private lateinit var statusText: TextView
+    private lateinit var lastErrorText: TextView
     private lateinit var orbView: BreathingOrbView
     private lateinit var langPill: TextView
     private lateinit var wakePill: TextView
@@ -56,6 +57,7 @@ class MainActivity : Activity() {
 
         greetingText = findViewById(R.id.greetingText)
         statusText = findViewById(R.id.statusText)
+        lastErrorText = findViewById(R.id.lastErrorText)
         orbView = findViewById(R.id.orbView)
         langPill = findViewById(R.id.langPill)
         wakePill = findViewById(R.id.wakePill)
@@ -173,6 +175,7 @@ class MainActivity : Activity() {
     private fun renderSnapshot(snap: AssistantUiSnapshot) {
         orbView.setAssistantState(snap.state)
         statusText.text = snap.statusText
+        lastErrorText.text = if (snap.lastError.isNotBlank()) "Last issue: ${snap.lastError}" else "Last issue: none"
 
         userText.text = if (snap.lastUserText.isNotBlank()) {
             "You: ${snap.lastUserText}"

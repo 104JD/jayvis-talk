@@ -43,12 +43,14 @@ class ConversationStateMachine(
     var pendingUrl: String? = null
         private set
 
-    private var consecutiveSilences: Int = 0
+    /** True while the current listening turn follows a spoken reminder (longer "play" window). */
+    var listeningAfterReminder: Boolean = false
+        private set
 
     fun onReminderTriggered(reminder: DayReminder): StateTransition {
         activeReminder = reminder
         pendingUrl = reminder.url
-        consecutiveSilences = 0
+        listeningAfterReminder = true
         state = AssistantState.REMINDER_SPEAKING
         val spoken = if (reminder.url != null) {
             "${reminder.text}. Say play if you want me to open it."
@@ -71,6 +73,7 @@ class ConversationStateMachine(
     fun onTtsFinished(): StateTransition {
         return when (state) {
             AssistantState.REMINDER_SPEAKING, AssistantState.SPEAKING -> {
+                if (state == AssistantState.SPEAKING) listeningAfterReminder = false
                 state = AssistantState.LISTENING
                 StateTransition(
                     newState = state,
@@ -81,8 +84,20 @@ class ConversationStateMachine(
         }
     }
 
+    /** Starts (or restarts) a hands-free conversation turn: Jayvis listens without any tap. */
+    fun onStartConversation(): StateTransition {
+        listeningAfterReminder = false
+        state = AssistantState.LISTENING
+        return StateTransition(
+            newState = state,
+            actions = listOf(
+                AssistantAction.StopTts,
+                AssistantAction.StartListening(windowMs = ListenLoopPolicy.CONVERSATION_SILENCE_MS)
+            )
+        )
+    }
+
     fun onBargeIn(): StateTransition {
-        consecutiveSilences = 0
         state = AssistantState.LISTENING
         return StateTransition(
             newState = state,
@@ -98,7 +113,7 @@ class ConversationStateMachine(
         if (!match.matched) {
             return StateTransition(state, emptyList())
         }
-        consecutiveSilences = 0
+        listeningAfterReminder = false
         return if (match.trailingQuery.isNotEmpty()) {
             onUserSpeech(match.trailingQuery)
         } else {
@@ -121,8 +136,6 @@ class ConversationStateMachine(
         if (clean.isEmpty()) {
             return onListeningSilence()
         }
-        consecutiveSilences = 0
-
         val url = pendingUrl
         if (url != null && WakePhraseMatcher.isPlayIntent(clean)) {
             pendingUrl = null
@@ -177,22 +190,14 @@ class ConversationStateMachine(
         )
     }
 
+    /** Called once the conversation has had about 8 s of continuous silence. */
     fun onListeningSilence(): StateTransition {
-        consecutiveSilences++
-        return if (consecutiveSilences < 1) {
-            state = AssistantState.LISTENING
-            StateTransition(
-                newState = state,
-                actions = listOf(AssistantAction.StartListening(windowMs = 15_000L))
-            )
-        } else {
-            activeReminder = null
-            returnToStandby()
-        }
+        activeReminder = null
+        listeningAfterReminder = false
+        return returnToStandby()
     }
 
     fun returnToStandby(): StateTransition {
-        consecutiveSilences = 0
         return if (wakePhraseEnabled) {
             state = AssistantState.WAKE_LISTENING
             StateTransition(

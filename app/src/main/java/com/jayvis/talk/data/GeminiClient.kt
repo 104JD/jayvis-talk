@@ -33,11 +33,22 @@ class GeminiClient {
             )
         }
 
-        val primary = callModel(apiKey, model, systemPrompt, history, userMessage)
-        if (primary is GeminiResult.Failure && primary.detail.contains("404") && model != SecurePrefs.FALLBACK_MODEL) {
-            return callModel(apiKey, SecurePrefs.FALLBACK_MODEL, systemPrompt, history, userMessage)
+        // Try the configured model first, then current flash models if it is missing/retired.
+        val candidates = (listOf(model.trim().removePrefix("models/")) + SecurePrefs.MODEL_FALLBACKS)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        var last: GeminiResult = GeminiResult.Failure("Sorry Jaya, I couldn't reach Gemini.", "no model tried")
+        for (m in candidates) {
+            val r = callModel(apiKey, m, systemPrompt, history, userMessage)
+            if (r is GeminiResult.Success) return r
+            last = r
+            val d = (r as GeminiResult.Failure).detail
+            val modelProblem = d.startsWith("HTTP 404") ||
+                (d.startsWith("HTTP 400") && (d.contains("model", ignoreCase = true) || d.contains("not found", ignoreCase = true)))
+            if (!modelProblem) return r
         }
-        return primary
+        return last
     }
 
     private fun callModel(
@@ -118,14 +129,20 @@ class GeminiClient {
 
             val json = JSONObject(responseText)
             val candidates = json.optJSONArray("candidates")
-            val text = candidates
+            val parts = candidates
                 ?.optJSONObject(0)
                 ?.optJSONObject("content")
                 ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text", "")
-                ?.trim()
-                .orEmpty()
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val t = part.optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t)
+                }
+            }
+            val text = sb.toString().trim()
 
             if (text.isEmpty()) {
                 GeminiResult.Failure(
@@ -137,8 +154,8 @@ class GeminiClient {
             }
         } catch (e: Exception) {
             GeminiResult.Failure(
-                friendlyMessage = "I am having trouble connecting right now, Jaya. Let us try again in a moment.",
-                detail = e.message ?: e.javaClass.simpleName
+                friendlyMessage = "Sorry Jaya, I couldn't reach the internet. Please check your connection and say that again.",
+                detail = "Network: " + (e.message ?: e.javaClass.simpleName)
             )
         } finally {
             conn?.disconnect()
