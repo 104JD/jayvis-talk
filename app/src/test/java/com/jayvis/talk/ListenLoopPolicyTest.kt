@@ -6,6 +6,7 @@ import com.jayvis.talk.core.ConversationStateMachine
 import com.jayvis.talk.core.DayReminder
 import com.jayvis.talk.core.ListenLoopPolicy
 import com.jayvis.talk.core.TranscriptPicker
+import com.jayvis.talk.core.RecognizerRecovery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,7 +49,7 @@ class ListenLoopPolicyTest {
     @Test
     fun restartDelaysAreShort() {
         assertTrue(P.restartDelayMs(P.ERROR_NO_MATCH, 0) <= 400L)
-        assertTrue(P.restartDelayMs(P.ERROR_RECOGNIZER_BUSY, 3) <= 1000L)
+        assertTrue(RecognizerRecovery.backoffMs(2) == 2000L)
         assertTrue(P.restartDelayMs(P.ERROR_NETWORK, 6) <= 3000L)
     }
 }

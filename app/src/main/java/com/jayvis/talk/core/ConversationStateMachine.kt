@@ -197,6 +197,13 @@ class ConversationStateMachine(
         return returnToStandby()
     }
 
+    /** Stop listening after repeated speech-service failures; reminders and a new conversation can retry. */
+    fun onListeningPaused(): StateTransition {
+        state = AssistantState.IDLE
+        listeningAfterReminder = false
+        return StateTransition(state, listOf(AssistantAction.GoIdle))
+    }
+
     fun returnToStandby(): StateTransition {
         return if (wakePhraseEnabled) {
             state = AssistantState.WAKE_LISTENING

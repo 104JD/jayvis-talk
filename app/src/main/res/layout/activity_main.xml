@@ -31,6 +31,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:id="@+id/versionText"
                 android:text="Jayvis Talk • Hands-free Chief of Staff"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
@@ -133,8 +134,9 @@
 
         <com.jayvis.talk.ui.BreathingOrbView
             android:id="@+id/orbView"
-            android:layout_width="230dp"
-            android:layout_height="230dp"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
             android:contentDescription="Jayvis breathing sun orb. Tap to interrupt or talk." />
 
         <TextView
@@ -157,6 +159,47 @@
             android:text="Last issue: none"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:text="Mic level"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <ProgressBar
+                android:id="@+id/micLevelBar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="0dp"
+                android:layout_height="12dp"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="@color/vivid_turquoise"
+                android:progressBackgroundTint="@color/pastel_aqua"
+                android:contentDescription="Microphone level" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/micTrailText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:maxLines="3"
+            android:ellipsize="start"
+            android:text="Mic: not started"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
     </LinearLayout>
 
     <!-- Last Exchange Card -->

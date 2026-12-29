@@ -30,7 +30,8 @@ class ReminderActivity : Activity() {
 
     private val snapshotListener: (AssistantUiSnapshot) -> Unit = { snap ->
         reminderOrb.setAssistantState(snap.state)
-        reminderStatus.text = snap.statusText
+        reminderStatus.text = snap.statusText + "\n" + snap.micTrail +
+            (if (snap.lastError.isNotBlank()) "\nLast issue: " + snap.lastError else "")
         if (snap.lastUserText.isNotBlank()) {
             replySnippet.visibility = View.VISIBLE
             replySnippet.text = "You: ${snap.lastUserText}\nJayvis: ${snap.lastJayvisText}"
@@ -41,6 +42,7 @@ class ReminderActivity : Activity() {
         super.onCreate(savedInstanceState)
         configureLockScreenWake()
         setContentView(R.layout.activity_reminder)
+        ScreenInsets.apply(this)
 
         timeBadge = findViewById(R.id.reminderTimeBadge)
         reminderMessage = findViewById(R.id.reminderMessageText)

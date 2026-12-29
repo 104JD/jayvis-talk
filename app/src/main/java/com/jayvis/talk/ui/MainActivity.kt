@@ -52,6 +52,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
+        ScreenInsets.apply(this)
+        @Suppress("DEPRECATION")
+        val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Hands-free Chief of Staff"
 
         prefs = SecurePrefs(this)
 
@@ -120,8 +124,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private val levelListener: (Int) -> Unit = { level ->
+        findViewById<android.widget.ProgressBar>(R.id.micLevelBar).progress = level
+    }
+
     override fun onStart() {
         super.onStart()
+        JayvisRuntimeBus.addLevelListener(levelListener)
         JayvisRuntimeBus.addListener(snapshotListener)
     }
 
@@ -151,6 +160,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        JayvisRuntimeBus.removeLevelListener(levelListener)
         JayvisRuntimeBus.removeListener(snapshotListener)
         super.onStop()
     }
@@ -175,6 +185,7 @@ class MainActivity : Activity() {
     private fun renderSnapshot(snap: AssistantUiSnapshot) {
         orbView.setAssistantState(snap.state)
         statusText.text = snap.statusText
+        findViewById<TextView>(R.id.micTrailText).text = snap.micTrail
         lastErrorText.text = if (snap.lastError.isNotBlank()) "Last issue: ${snap.lastError}" else "Last issue: none"
 
         userText.text = if (snap.lastUserText.isNotBlank()) {
@@ -275,6 +286,7 @@ class MainActivity : Activity() {
     private fun sendServiceAction(action: String) {
         val intent = Intent(this, JayvisVoiceService::class.java).apply {
             this.action = action
+            putExtra(JayvisVoiceService.EXTRA_FROM_VISIBLE_APP, true)
         }
         try {
             ContextCompat.startForegroundService(this, intent)

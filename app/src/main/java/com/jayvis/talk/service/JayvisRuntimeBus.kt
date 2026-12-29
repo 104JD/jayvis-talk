@@ -14,7 +14,8 @@ data class AssistantUiSnapshot(
     val activeReminder: DayReminder? = null,
     val todayReminders: List<DayReminder> = emptyList(),
     val serviceRunning: Boolean = false,
-    val lastError: String = ""
+    val lastError: String = "",
+    val micTrail: String = "Mic: not started"
 )
 
 object JayvisRuntimeBus {
@@ -40,6 +41,14 @@ object JayvisRuntimeBus {
         mainHandler.post {
             for (l in listeners) l(next)
         }
+    }
+
+    private val levelListeners = CopyOnWriteArraySet<(Int) -> Unit>()
+
+    fun addLevelListener(listener: (Int) -> Unit) { levelListeners.add(listener) }
+    fun removeLevelListener(listener: (Int) -> Unit) { levelListeners.remove(listener) }
+    fun updateLevel(level: Int) {
+        mainHandler.post { for (l in levelListeners) l(level) }
     }
 
     fun notifyRemindersUpdated(reminders: List<DayReminder>) {

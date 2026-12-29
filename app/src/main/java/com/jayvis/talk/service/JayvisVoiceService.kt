@@ -12,14 +12,15 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.speech.RecognitionListener
+import android.os.SystemClock
+import com.jayvis.talk.core.MicTrail
+import com.jayvis.talk.core.RecognizerBackend
+import com.jayvis.talk.core.RecognizerRecovery
 import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -59,7 +60,11 @@ class JayvisVoiceService : Service() {
     private val gemini = GeminiClient()
     private val chatHistory = mutableListOf<ChatTurn>()
 
-    private var speechRecognizer: SpeechRecognizer? = null
+    private val recovery = RecognizerRecovery()
+    private val trail = MicTrail()
+    private var sessionReady = false
+    private var silenceClockStarted = false
+    private var lastSpeechAtMs = 0L
     private var sessionGeneration = 0
     private var sessionIsWake = false
     private var sessionHeardSpeech = false
@@ -80,6 +85,7 @@ class JayvisVoiceService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = SecurePrefs(this)
+        BeepSilencer.restore(this)
         tts = AlarmTtsManager(this)
         stateMachine = ConversationStateMachine(
             alwaysListenInForeground = prefs.alwaysListenInApp,
@@ -102,11 +108,15 @@ class JayvisVoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_FROM_VISIBLE_APP, false) == true && hasMicPermission()) {
+            startForegroundSafe("Walking with you • Ready")
+        }
         stateMachine.alwaysListenInForeground = prefs.alwaysListenInApp
         stateMachine.wakePhraseEnabled = prefs.wakePhraseEnabled
 
         when (intent?.action) {
             ACTION_SPEAK_REMINDER -> {
+                if (recovery.paused) recovery.reset()
                 val hour = intent.getIntExtra(ReminderReceiver.EXTRA_HOUR, 0)
                 val minute = intent.getIntExtra(ReminderReceiver.EXTRA_MINUTE, 0)
                 val text = intent.getStringExtra(ReminderReceiver.EXTRA_TEXT).orEmpty()
@@ -126,11 +136,13 @@ class JayvisVoiceService : Service() {
             }
 
             ACTION_START_CONVERSATION -> {
+                if (recovery.paused) recovery.reset()
                 acquireWakeLock(120_000L)
                 applyTransition(stateMachine.onStartConversation())
             }
 
             ACTION_BARGE_IN -> {
+                if (recovery.paused) recovery.reset()
                 acquireWakeLock(120_000L)
                 applyTransition(stateMachine.onBargeIn())
             }
@@ -183,6 +195,7 @@ class JayvisVoiceService : Service() {
                     stopRecognizerNow()
                     JayvisRuntimeBus.update { it.copy(lastJayvisText = action.text) }
                     updateNotification("Speaking to you…")
+                    BeepSilencer.restore(this)
                     tts.speak(
                         text = action.text,
                         preferredLanguage = prefs.languageMode,
@@ -202,7 +215,8 @@ class JayvisVoiceService : Service() {
                     } else {
                         ListenLoopPolicy.CONVERSATION_SILENCE_MS
                     }
-                    silenceStartMs = System.currentTimeMillis()
+                    silenceStartMs = SystemClock.elapsedRealtime()
+                    silenceClockStarted = false
                     errorStreak = 0
                     acquireWakeLock(120_000L)
                     updateNotification("Listening to you…")
@@ -211,6 +225,7 @@ class JayvisVoiceService : Service() {
 
                 is AssistantAction.StartWakeListening -> {
                     cancelPendingListenAfterSpeech()
+                    stopRecognizerNow()
                     releaseWakeLock()
                     if (hasMicPermission()) {
                         updateNotification("Walking with you • Say \"Jayvis\" anytime")
@@ -311,167 +326,249 @@ class JayvisVoiceService : Service() {
 
     // ---------------------------------------------------------------- recognizer
 
-    private fun beginSession(isWakeMode: Boolean) {
+    private fun beginSession(isWakeMode: Boolean, delayMs: Long = 0L) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { beginSession(isWakeMode) }
+            mainHandler.post { beginSession(isWakeMode, delayMs) }
             return
         }
-        cancelPendingRestart()
+        destroyRecognizer()
+        if (recovery.paused) {
+            showPaused()
+            return
+        }
         if (!hasMicPermission()) {
-            JayvisRuntimeBus.update {
-                it.copy(state = AssistantState.IDLE, statusText = "Microphone permission needed")
-            }
             setLastError("Microphone permission missing")
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            JayvisRuntimeBus.update {
-                it.copy(state = AssistantState.ERROR, statusText = "Speech recognition unavailable on this phone")
-            }
-            setLastError("Speech recognition service unavailable (Google app / speech services)")
+            recovery.onFailure(ListenLoopPolicy.ERROR_INSUFFICIENT_PERMISSIONS, isWakeMode, RecognizerBackend.GOOGLE_OR_DEFAULT, false)
+            showPaused()
             return
         }
 
-        destroyRecognizer()
         val generation = ++sessionGeneration
         sessionIsWake = isWakeMode
         sessionHeardSpeech = false
         sessionLastPartial = ""
-        sessionStartedAtMs = System.currentTimeMillis()
+        sessionReady = false
 
-        try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-            speechRecognizer = recognizer
-            recognizer.setRecognitionListener(SessionListener(generation))
-            recognizer.startListening(buildRecognizerIntent())
-            armWatchdog(generation)
-        } catch (e: Exception) {
-            setLastError("Could not start listening: " + (e.message ?: e.javaClass.simpleName))
-            destroyRecognizer()
-            scheduleRestart(1500L)
-        }
+        val backend = recovery.choose(isWakeMode, RecognizerController.onDeviceAvailable(this))
+        // Count the quiet period only once the recognizer is actually ready.
+        RecognizerController.start(this, buildRecognizerIntent(), backend, delayMs, SessionListener(generation, backend))
     }
 
-    private inner class SessionListener(private val generation: Int) : RecognitionListener {
+    private inner class SessionListener(
+        private val generation: Int,
+        private val backend: RecognizerBackend
+    ) : RecognizerController.Callbacks {
         private fun stale() = generation != sessionGeneration
 
-        override fun onReadyForSpeech(params: Bundle?) {
+        override fun onStarting(backendLabel: String) {
             if (stale()) return
-            if (!sessionIsWake) {
-                JayvisRuntimeBus.update { it.copy(statusText = "Listening to you, Jaya…") }
-            }
+            trail.start(sessionIsWake, backendLabel)
+            sessionStartedAtMs = SystemClock.elapsedRealtime()
+            lastSpeechAtMs = sessionStartedAtMs
+            publishTrail()
+            armWatchdog(generation, backend)
         }
 
-        override fun onBeginningOfSpeech() {
+        override fun onReady() {
+            if (stale()) return
+            sessionReady = true
+            trail.add("ready")
+            publishTrail()
+            if (!sessionIsWake && !silenceClockStarted) {
+                silenceStartMs = SystemClock.elapsedRealtime()
+                silenceClockStarted = true
+            }
+            updateListeningStatus(true)
+        }
+
+        override fun onBeginning() {
             if (stale()) return
             sessionHeardSpeech = true
+            lastSpeechAtMs = SystemClock.elapsedRealtime()
+            trail.add("hearing")
+            publishTrail()
         }
 
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-
-        override fun onPartialResults(partialResults: Bundle?) {
+        override fun onLevel(level: Int) {
             if (stale()) return
-            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val heard = matches?.firstOrNull()?.trim().orEmpty()
+            JayvisRuntimeBus.updateLevel(level)
+        }
+
+        override fun onEnd() {
+            if (stale()) return
+            trail.add("end of speech")
+            publishTrail()
+            JayvisRuntimeBus.updateLevel(0)
+        }
+
+        override fun onPartial(matches: List<String>) {
+            if (stale()) return
+            val heard = matches.map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
             if (heard.isEmpty()) return
             sessionLastPartial = heard
             sessionHeardSpeech = true
-            if (sessionIsWake) {
-                // Don't act on partial wake results: "Jayvis" may be followed by a question.
-                // The final result decides, so the question is never cut off.
-            } else {
+            lastSpeechAtMs = SystemClock.elapsedRealtime()
+            if (!trailHas("heard text")) {
+                trail.add("heard text")
+                publishTrail()
+            }
+            if (!sessionIsWake) {
                 JayvisRuntimeBus.update { it.copy(lastUserText = heard) }
             }
         }
 
-        override fun onResults(results: Bundle?) {
+        private fun trailHas(event: String) = trail.text().contains(event)
+
+        override fun onResults(results: List<String>) {
             if (stale()) return
-            cancelWatchdog()
-            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            endSessionCallbacks()
+            trail.add(if (results.any { it.isNotBlank() } || sessionLastPartial.isNotBlank()) "got text" else "no text")
+            publishTrail()
+            recovery.onSuccess()
+            errorStreak = 0
+
             if (sessionIsWake) {
-                errorStreak = 0
-                val wake = TranscriptPicker.pickWake(matches, sessionLastPartial)
-                destroyRecognizer()
+                val wake = TranscriptPicker.pickWake(results, sessionLastPartial)
                 if (wake != null) {
                     acquireWakeLock(120_000L)
                     applyTransition(stateMachine.onWakeSpeechHeard(wake))
                 } else if (stateMachine.state == AssistantState.WAKE_LISTENING) {
-                    scheduleRestart(300L)
+                    scheduleRestart(RecognizerRecovery.WAKE_RESTART_GAP_MS)
                 }
             } else {
-                val heard = TranscriptPicker.pick(matches, sessionLastPartial)
-                destroyRecognizer()
+                val heard = TranscriptPicker.pick(results, sessionLastPartial)
                 if (heard.isNotBlank()) {
-                    errorStreak = 0
                     applyTransition(stateMachine.onUserSpeech(heard))
                 } else {
-                    handleConversationEnd(null)
+                    handleConversationEnd()
                 }
             }
         }
 
         override fun onError(error: Int) {
             if (stale()) return
-            cancelWatchdog()
-            destroyRecognizer()
-            if (ListenLoopPolicy.isNoteworthyError(error)) {
-                setLastError("Mic: " + ListenLoopPolicy.errorName(error))
+            endSessionCallbacks()
+            trail.add(ListenLoopPolicy.errorName(error))
+            publishTrail()
+
+            val normalSilence = error == ListenLoopPolicy.ERROR_NO_MATCH ||
+                error == ListenLoopPolicy.ERROR_SPEECH_TIMEOUT
+            val partial = sessionLastPartial.trim()
+
+            if (normalSilence || (partial.isNotBlank() &&
+                    error == ListenLoopPolicy.ERROR_SERVER_DISCONNECTED)) {
+                if (partial.isNotBlank()) {
+                    recovery.onSuccess()
+                    if (sessionIsWake) {
+                        val wake = TranscriptPicker.pickWake(null, partial)
+                        if (wake != null) {
+                            acquireWakeLock(120_000L)
+                            applyTransition(stateMachine.onWakeSpeechHeard(wake))
+                            return
+                        }
+                    } else {
+                        applyTransition(stateMachine.onUserSpeech(partial))
+                        return
+                    }
+                }
+                if (normalSilence) {
+                    // A completed quiet session proves the speech service is responding,
+                    // but don't erase repeated failures unless the recognizer became ready.
+                    if (sessionReady) recovery.onSuccess()
+                    errorStreak = 0
+                    if (sessionIsWake) {
+                        if (stateMachine.state == AssistantState.WAKE_LISTENING) {
+                            scheduleRestart(RecognizerRecovery.WAKE_RESTART_GAP_MS)
+                        }
+                    } else {
+                        handleConversationEnd()
+                    }
+                    return
+                }
             }
-            if (sessionIsWake) {
-                if (stateMachine.state != AssistantState.WAKE_LISTENING) return
-                if (ListenLoopPolicy.onWakeSessionError(error) == ListenLoopPolicy.Decision.STOP_PERMISSION) {
-                    setLastError("Microphone permission missing")
-                    return
-                }
-                if (error == ListenLoopPolicy.ERROR_NO_MATCH || error == ListenLoopPolicy.ERROR_SPEECH_TIMEOUT) {
-                    errorStreak = 0
-                } else {
-                    errorStreak = (errorStreak + 1).coerceAtMost(6)
-                }
-                scheduleRestart(ListenLoopPolicy.restartDelayMs(error, errorStreak))
+            handleFailure(error, backend)
+        }
+
+        override fun onUnavailable(message: String) {
+            if (stale()) return
+            endSessionCallbacks()
+            trail.add("unavailable")
+            publishTrail()
+            setLastError(message)
+            if (message.startsWith("Could not start")) {
+                handleFailure(ListenLoopPolicy.ERROR_CLIENT, backend)
             } else {
-                if (stateMachine.state != AssistantState.LISTENING) return
-                // Some engines deliver the words only as partial results and then report NO_MATCH.
-                val partial = sessionLastPartial.trim()
-                if (partial.isNotBlank() && sessionHeardSpeech &&
-                    (error == ListenLoopPolicy.ERROR_NO_MATCH || error == ListenLoopPolicy.ERROR_SPEECH_TIMEOUT)
-                ) {
-                    errorStreak = 0
-                    applyTransition(stateMachine.onUserSpeech(partial))
-                    return
-                }
-                if (error == ListenLoopPolicy.ERROR_NO_MATCH || error == ListenLoopPolicy.ERROR_SPEECH_TIMEOUT) {
-                    errorStreak = 0
-                } else {
-                    errorStreak = (errorStreak + 1).coerceAtMost(6)
-                }
-                handleConversationEnd(error)
+                recovery.onFailure(ListenLoopPolicy.ERROR_INSUFFICIENT_PERMISSIONS, sessionIsWake, backend, false)
+                showPaused()
             }
         }
     }
 
-    private fun handleConversationEnd(errorCode: Int?) {
+    private fun handleFailure(error: Int, backend: RecognizerBackend) {
+        val st = stateMachine.state
+        if (st != AssistantState.LISTENING && st != AssistantState.WAKE_LISTENING) return
+        val wake = st == AssistantState.WAKE_LISTENING
+        val action = recovery.onFailure(error, wake, backend, RecognizerController.onDeviceAvailable(this))
+        val detail = if (error == RecognizerRecovery.WATCHDOG_NO_RESPONSE) {
+            "Mic opened but no speech service response"
+        } else {
+            "Mic: " + ListenLoopPolicy.errorName(error) + " (" + error + ")"
+        }
+        errorStreak = recovery.consecutiveFailures
+        RecognizerController.release(maxOf(action.delayMs, RecognizerRecovery.RELEASE_GAP_MS))
+
+        if (action.stop) {
+            if (error == ListenLoopPolicy.ERROR_INSUFFICIENT_PERMISSIONS) {
+                setLastError(detail)
+                showPaused()
+            } else {
+                setLastError(detail + ". " + RecognizerRecovery.UPDATE_MESSAGE)
+                speakPausedWarning(RecognizerRecovery.UPDATE_MESSAGE)
+            }
+            return
+        }
+
+        setLastError(detail + ". Retrying in " + (action.delayMs / 1000L) + " s")
+        // Failures are not silence: give the next attempt a full conversation window.
+        silenceClockStarted = false
+        silenceStartMs = SystemClock.elapsedRealtime()
+        updateListeningStatus(false)
+        scheduleRestart(action.delayMs)
+    }
+
+    private fun speakPausedWarning(message: String) {
+        stopRecognizerNow()
+        cancelPendingListenAfterSpeech()
+        applyTransition(stateMachine.onListeningPaused())
+        JayvisRuntimeBus.update { it.copy(lastJayvisText = message, statusText = message) }
+        updateNotification("Listening paused • " + message)
+        tts.speak(text = message, preferredLanguage = "en-IN", boostAlarmVolume = false) {
+            if (stateMachine.state == AssistantState.IDLE && recovery.paused) showPaused()
+        }
+    }
+
+    private fun showPaused() {
+        stopRecognizerNow()
+        applyTransition(stateMachine.onListeningPaused())
+        val msg = if (!hasMicPermission()) "Microphone permission needed"
+        else "Listening paused. " + RecognizerRecovery.UPDATE_MESSAGE
+        JayvisRuntimeBus.update { it.copy(statusText = msg) }
+        updateNotification("Listening paused")
+        releaseWakeLock()
+    }
+
+    private fun handleConversationEnd() {
         if (stateMachine.state != AssistantState.LISTENING) return
-        val silenceMs = System.currentTimeMillis() - silenceStartMs
-        when (ListenLoopPolicy.onConversationSessionEnded(errorCode, silenceMs, allowedSilenceMs, sessionHeardSpeech)) {
+        val silenceMs = SystemClock.elapsedRealtime() - silenceStartMs
+        // Only recognized words extend the window; noise alone must not keep it open forever.
+        val heard = sessionLastPartial.isNotBlank()
+        when (ListenLoopPolicy.onConversationSessionEnded(null, silenceMs, allowedSilenceMs, heard)) {
             ListenLoopPolicy.Decision.RESTART -> {
-                if (sessionHeardSpeech) {
-                    // She spoke (even if nothing was understood): restart the silence budget.
-                    silenceStartMs = System.currentTimeMillis()
-                }
-                val delay = if (errorCode == null) 250L else ListenLoopPolicy.restartDelayMs(errorCode, errorStreak)
-                scheduleRestart(delay)
+                if (heard) silenceStartMs = SystemClock.elapsedRealtime()
+                scheduleRestart(RecognizerRecovery.RELEASE_GAP_MS)
             }
-            ListenLoopPolicy.Decision.END_TURN -> {
-                applyTransition(stateMachine.onListeningSilence())
-            }
-            ListenLoopPolicy.Decision.STOP_PERMISSION -> {
-                setLastError("Microphone permission missing")
-                applyTransition(stateMachine.onListeningSilence())
-            }
+            ListenLoopPolicy.Decision.END_TURN -> applyTransition(stateMachine.onListeningSilence())
+            ListenLoopPolicy.Decision.STOP_PERMISSION -> showPaused()
         }
     }
 
@@ -482,15 +579,12 @@ class JayvisVoiceService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, primary)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primary)
-            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf(secondary))
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            // Give her time to start and to pause mid-sentence.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            removeExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE)
+            // No custom silence-length extras: let the recognition service decide when speech ends.
         }
     }
 
@@ -498,11 +592,12 @@ class JayvisVoiceService : Service() {
         cancelPendingRestart()
         val r = Runnable {
             pendingRestart = null
+            if (recovery.paused) return@Runnable
             when (stateMachine.state) {
                 AssistantState.WAKE_LISTENING -> beginSession(isWakeMode = true)
                 AssistantState.LISTENING -> {
-                    val silenceMs = System.currentTimeMillis() - silenceStartMs
-                    if (silenceMs < allowedSilenceMs + 4_000L) {
+                    val silenceMs = SystemClock.elapsedRealtime() - silenceStartMs
+                    if (!silenceClockStarted || silenceMs < allowedSilenceMs + 2_000L) {
                         beginSession(isWakeMode = false)
                     } else {
                         applyTransition(stateMachine.onListeningSilence())
@@ -520,21 +615,104 @@ class JayvisVoiceService : Service() {
         pendingRestart = null
     }
 
-    /** If a session never calls back (stuck recognizer), restart it. */
-    private fun armWatchdog(generation: Int) {
+    private fun armWatchdog(generation: Int, backend: RecognizerBackend) {
         cancelWatchdog()
-        val r = Runnable {
-            watchdog = null
-            if (generation != sessionGeneration) return@Runnable
-            val st = stateMachine.state
-            if (st != AssistantState.LISTENING && st != AssistantState.WAKE_LISTENING) return@Runnable
-            setLastError("Mic: recognizer did not respond, restarting")
-            destroyRecognizer()
-            if (st == AssistantState.LISTENING) handleConversationEnd(ListenLoopPolicy.ERROR_CLIENT)
-            else scheduleRestart(500L)
+        val tick = object : Runnable {
+            override fun run() {
+                if (generation != sessionGeneration) return
+                val st = stateMachine.state
+                if (st != AssistantState.LISTENING && st != AssistantState.WAKE_LISTENING) return
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = now - sessionStartedAtMs
+
+                if (!sessionReady && !sessionHeardSpeech && elapsed >= RecognizerRecovery.READY_TIMEOUT_MS) {
+                    watchdogTimeout(backend)
+                    return
+                }
+
+                // Leave a quiet conversation after about 8 seconds without speech.
+                if (st == AssistantState.LISTENING && silenceClockStarted &&
+                    sessionLastPartial.isBlank() &&
+                    now - maxOf(silenceStartMs, if (sessionHeardSpeech) lastSpeechAtMs else 0L) >= allowedSilenceMs
+                ) {
+                    destroyRecognizer()
+                    trail.add("quiet, waiting for Jayvis")
+                    publishTrail()
+                    applyTransition(stateMachine.onListeningSilence())
+                    return
+                }
+
+                // If partial text arrived but the final result never does, use the partial text.
+                if (sessionLastPartial.isNotBlank() && now - lastSpeechAtMs >= 3000L) {
+                    val partial = sessionLastPartial
+                    destroyRecognizer()
+                    recovery.onSuccess()
+                    trail.add("got text")
+                    publishTrail()
+                    deliverPartial(partial)
+                    return
+                }
+
+                if (elapsed >= RecognizerRecovery.RESULT_TIMEOUT_MS) {
+                    if (sessionLastPartial.isNotBlank()) {
+                        // Allow a long utterance while words are still arriving, up to a limit.
+                        if (elapsed < 30_000L) {
+                            watchdog = this
+                            mainHandler.postDelayed(this, 500L)
+                            return
+                        }
+                        val partial = sessionLastPartial
+                        destroyRecognizer()
+                        deliverPartial(partial)
+                        return
+                    }
+                    if (st == AssistantState.WAKE_LISTENING && sessionReady) {
+                        // Wake listening can sit quietly; cycle it without treating quiet as a failure.
+                        if (backend == RecognizerBackend.ON_DEVICE || !sessionHeardSpeech) {
+                            destroyRecognizer()
+                            if (!sessionHeardSpeech) {
+                                scheduleRestart(RecognizerRecovery.WAKE_RESTART_GAP_MS)
+                                return
+                            }
+                        }
+                    }
+                    if (st == AssistantState.LISTENING && sessionReady && !sessionHeardSpeech) {
+                        // The reminder window is 18 seconds long. Restart quietly to use the rest.
+                        destroyRecognizer()
+                        recovery.onSuccess()
+                        handleConversationEnd()
+                        return
+                    }
+                    watchdogTimeout(backend)
+                    return
+                }
+                watchdog = this
+                mainHandler.postDelayed(this, 500L)
+            }
         }
-        watchdog = r
-        mainHandler.postDelayed(r, 25_000L)
+        watchdog = tick
+        mainHandler.postDelayed(tick, 500L)
+    }
+
+    private fun deliverPartial(partial: String) {
+        if (stateMachine.state == AssistantState.WAKE_LISTENING) {
+            val wake = TranscriptPicker.pickWake(null, partial)
+            if (wake != null) {
+                acquireWakeLock(120_000L)
+                applyTransition(stateMachine.onWakeSpeechHeard(wake))
+            } else {
+                scheduleRestart(RecognizerRecovery.WAKE_RESTART_GAP_MS)
+            }
+        } else if (stateMachine.state == AssistantState.LISTENING) {
+            applyTransition(stateMachine.onUserSpeech(partial))
+        }
+    }
+
+    private fun watchdogTimeout(backend: RecognizerBackend) {
+        trail.add("no speech service response")
+        publishTrail()
+        destroyRecognizer()
+        handleFailure(RecognizerRecovery.WATCHDOG_NO_RESPONSE, backend)
     }
 
     private fun cancelWatchdog() {
@@ -542,23 +720,34 @@ class JayvisVoiceService : Service() {
         watchdog = null
     }
 
+    private fun endSessionCallbacks() {
+        sessionGeneration++
+        cancelWatchdog()
+        JayvisRuntimeBus.updateLevel(0)
+    }
+
     private fun stopRecognizerNow() {
         cancelPendingRestart()
-        cancelWatchdog()
         destroyRecognizer()
     }
 
     private fun destroyRecognizer() {
         sessionGeneration++ // invalidate callbacks from the old session
-        val r = speechRecognizer ?: return
-        speechRecognizer = null
-        try {
-            r.cancel()
-        } catch (_: Exception) {
-        }
-        try {
-            r.destroy()
-        } catch (_: Exception) {
+        cancelWatchdog()
+        RecognizerController.release()
+        JayvisRuntimeBus.updateLevel(0)
+    }
+
+    private fun publishTrail() {
+        val text = trail.text()
+        JayvisRuntimeBus.update { it.copy(micTrail = text) }
+    }
+
+    private fun updateListeningStatus(ready: Boolean) {
+        if (stateMachine.state == AssistantState.LISTENING) {
+            JayvisRuntimeBus.update {
+                it.copy(statusText = if (ready) "Listening to you, Jaya…" else "Opening the microphone…")
+            }
         }
     }
 
@@ -580,7 +769,7 @@ class JayvisVoiceService : Service() {
             AssistantState.IDLE -> "Ready • say \"Jayvis\" or open the app"
             AssistantState.WAKE_LISTENING -> "Say \"Jayvis\" anytime — I'm right here"
             AssistantState.REMINDER_SPEAKING -> "Speaking your reminder…"
-            AssistantState.LISTENING -> "Listening to you, Jaya…"
+            AssistantState.LISTENING -> "Opening the microphone…"
             AssistantState.THINKING -> "Thinking…"
             AssistantState.SPEAKING -> "Jayvis is speaking…"
             AssistantState.ERROR -> "Check connection or speech settings"
@@ -700,6 +889,7 @@ class JayvisVoiceService : Service() {
     override fun onDestroy() {
         cancelPendingListenAfterSpeech()
         stopRecognizerNow()
+        BeepSilencer.restore(this)
         tts.shutdown()
         releaseWakeLock()
         ioExecutor.shutdownNow()
@@ -710,6 +900,7 @@ class JayvisVoiceService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        const val EXTRA_FROM_VISIBLE_APP = "from_visible_app"
         const val CHANNEL_SERVICE = "jayvis_service_channel"
         const val NOTIF_ID_SERVICE = 2001
 

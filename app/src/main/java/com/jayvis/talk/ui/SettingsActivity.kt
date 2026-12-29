@@ -37,6 +37,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+        ScreenInsets.apply(this)
         prefs = SecurePrefs(this)
 
         apiKeyInput = findViewById(R.id.apiKeyInput)
