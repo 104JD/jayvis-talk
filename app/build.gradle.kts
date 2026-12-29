@@ -51,7 +51,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tflite", "zip")
+        noCompress += listOf("tflite", "xz")
     }
 
     packaging {
@@ -79,6 +79,7 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("org.tukaani:xz:1.10")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.google.ai.edge.litert:litert:1.4.2")

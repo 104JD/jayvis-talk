@@ -11,7 +11,6 @@ import org.vosk.LibVosk
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
-import java.util.zip.ZipInputStream
 
 /** All recognition is local. Call from a background thread. */
 object OfflineSpeech {
@@ -42,31 +41,7 @@ object OfflineSpeech {
             staging.deleteRecursively()
             staging.mkdirs()
             try {
-                ZipInputStream(context.assets.open("$name.zip").buffered()).use { zip ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val entry = zip.nextEntry ?: break
-                        val relative = entry.name.removePrefix("$name/")
-                        if (relative.isNotEmpty()) {
-                            val file = File(staging, relative)
-                            if (!file.canonicalPath.startsWith(staging.canonicalPath + File.separator)) {
-                                throw IllegalStateException("Invalid speech model file")
-                            }
-                            if (entry.isDirectory) file.mkdirs()
-                            else {
-                                file.parentFile?.mkdirs()
-                                file.outputStream().use { output ->
-                                    while (true) {
-                                        val n = zip.read(buffer)
-                                        if (n < 0) break
-                                        output.write(buffer, 0, n)
-                                    }
-                                }
-                            }
-                        }
-                        zip.closeEntry()
-                    }
-                }
+                ModelUnpacker.unpack(context.assets.open("$name.xz"), name, staging)
                 File(staging, ".complete").writeText(name)
                 target.deleteRecursively()
                 if (!staging.renameTo(target)) throw IllegalStateException("Could not install speech model")

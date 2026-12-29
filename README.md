@@ -53,6 +53,7 @@ If Jayvis is turned off, it does not listen or speak. A silent notification appe
 
 ## Licenses
 - Vosk and both speech models: Apache 2.0. See app/src/main/assets/vosk-license.txt.
+- XZ for Java, used to unpack the speech models: 0BSD.
 - Speaker model: see app/src/main/assets/speaker-license.txt.
 
 ## Build
