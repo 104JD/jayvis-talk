@@ -53,10 +53,6 @@ class ConversationStateMachine(
 
     fun onProactiveReminder(reminder: DayReminder): StateTransition {
         returnIdleAfterSpeech = false
-        if (reminder.isClassAnnouncement) {
-            awaitingConsent = null
-            return onReminderTriggered(reminder)
-        }
         awaitingConsent = reminder
         activeReminder = reminder
         pendingUrl = null
@@ -97,9 +93,9 @@ class ConversationStateMachine(
         listeningAfterReminder = true
         state = AssistantState.REMINDER_SPEAKING
         val spoken = if (reminder.url != null) {
-            reminder.spokenText + ". Say play if you want me to open it."
+            ReminderSpeech.delivered(reminder.spokenText) + ". Say play if you want me to open it."
         } else {
-            reminder.spokenText
+            ReminderSpeech.delivered(reminder.spokenText)
         }
         return StateTransition(
             newState = state,
@@ -212,7 +208,7 @@ class ConversationStateMachine(
         )
     }
 
-    /** A recorded clip is being sent directly to Gemini. */
+    /** A recorded clip is being recognized offline. */
     fun onDirectAudioCaptured(): StateTransition {
         state = AssistantState.THINKING
         return StateTransition(state, emptyList())

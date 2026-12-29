@@ -38,69 +38,6 @@
                 android:textColor="@color/text_primary" />
         </LinearLayout>
 
-        <!-- Gemini API Key Card -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/card_pastel_peach"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Gemini API Key (stored encrypted)"
-                android:textColor="@color/text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/apiKeyHelpText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Get a free key at aistudio.google.com/apikey"
-                android:textColor="@color/vivid_orange"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <EditText
-                android:id="@+id/apiKeyInput"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/input_cream_box"
-                android:hint="Paste Gemini API key here"
-                android:inputType="textPassword"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="Gemini Model"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <EditText
-                android:id="@+id/modelInput"
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/input_cream_box"
-                android:hint="gemini-3.6-flash"
-                android:inputType="text"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
         <!-- Voice & Hands-Free Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -167,21 +104,14 @@
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
 
-            <Switch
-                android:id="@+id/googleSpeechSwitch"
+            <TextView
+                android:id="@+id/offlineInfoText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Use Google speech engine"
+                android:text="Offline assistant. English and Hindi speech recognition are included. No API key is needed, and your voice stays on this phone."
                 android:textColor="@color/text_primary"
-                android:textSize="15sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Leave this off to record directly and send short voice clips to Gemini."
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
+                android:textSize="14sp" />
 
             <TextView
                 android:layout_width="match_parent"

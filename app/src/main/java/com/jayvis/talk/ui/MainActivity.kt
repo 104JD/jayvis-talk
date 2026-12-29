@@ -55,7 +55,7 @@ class MainActivity : Activity() {
         ScreenInsets.apply(this)
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Hands-free Chief of Staff"
+        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Offline voice assistant"
 
         prefs = SecurePrefs(this)
 
@@ -151,6 +151,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        com.jayvis.talk.service.ExternalLauncher.resumed(this)
         updateGreeting()
         refreshPills()
         updateSetupBanner()
@@ -171,7 +172,7 @@ class MainActivity : Activity() {
         // Zero-touch startup: once mic permission is granted, keep service alive and listen immediately
         if (hasMicPermission()) {
             val currentState = JayvisRuntimeBus.snapshot.state
-            if (!autoStartedThisResume && prefs.alwaysListenInApp && prefs.apiKey.isNotBlank() &&
+            if (!autoStartedThisResume && prefs.alwaysListenInApp &&
                 (currentState == AssistantState.IDLE || currentState == AssistantState.WAKE_LISTENING)
             ) {
                 autoStartedThisResume = true
@@ -184,6 +185,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        com.jayvis.talk.service.ExternalLauncher.paused(this)
         autoStartedThisResume = false
     }
 
@@ -204,7 +206,7 @@ class MainActivity : Activity() {
         updateSetupBanner()
         if (hasMicPermission()) {
             sendServiceAction(JayvisVoiceService.ACTION_SYNC_NOW)
-            if (prefs.apiKey.isNotBlank() && prefs.alwaysListenInApp) {
+            if (prefs.alwaysListenInApp) {
                 sendServiceAction(JayvisVoiceService.ACTION_START_CONVERSATION)
             } else {
                 sendServiceAction(JayvisVoiceService.ACTION_START_STANDBY)
@@ -223,13 +225,13 @@ class MainActivity : Activity() {
         userText.text = if (snap.lastUserText.isNotBlank()) {
             "You: ${snap.lastUserText}"
         } else {
-            "You: Just speak naturally — no button needed."
+            "You: Say Jayvis, then give a voice command."
         }
 
         jayvisText.text = if (snap.lastJayvisText.isNotBlank()) {
             "Jayvis: ${snap.lastJayvisText}"
         } else {
-            "Jayvis: Good day, Jaya! Ask me what's next today, quiz on NEET Biology, plan your drive, or ask for a bedtime story."
+            "Jayvis: Good day, Jaya! Say Jayvis, then ask for your classes, set an alarm, play a lecture, or ask for a story."
         }
 
         val (h, m) = CalendarSyncManager.currentHourMinute()
@@ -278,11 +280,6 @@ class MainActivity : Activity() {
                 setupBanner.visibility = View.VISIBLE
                 setupBannerText.text = "Allow Microphone & Calendar so Jayvis can speak reminders and listen hands-free."
                 setupFixBtn.text = "Allow"
-            }
-            prefs.apiKey.isBlank() -> {
-                setupBanner.visibility = View.VISIBLE
-                setupBannerText.text = "One-time setup: paste your free Gemini key in Settings (aistudio.google.com/apikey)."
-                setupFixBtn.text = "Settings"
             }
             else -> {
                 setupBanner.visibility = View.GONE

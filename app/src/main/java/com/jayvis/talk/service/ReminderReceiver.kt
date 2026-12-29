@@ -20,6 +20,8 @@ class ReminderReceiver : BroadcastReceiver() {
         val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
         val url = intent.getStringExtra(EXTRA_URL)
         if (text.isBlank()) return
+        val localId = intent.getStringExtra(LocalReminders.EXTRA_ID)
+        if (localId != null && !LocalReminders.consume(context, localId)) return
 
         // Brief wake lock to ensure service & activity wake cleanly from Doze
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -29,15 +31,16 @@ class ReminderReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
         }
 
-        ReminderScheduler.completeSnooze(context, intent.getStringExtra(ReminderScheduler.EXTRA_SNOOZE_ID))
-
-        val off = com.jayvis.talk.data.AssistantControl.isOff(context)
-        val direct = com.jayvis.talk.core.VoiceRules.isClassAnnouncement(text)
-        if (off && !direct) {
+        val oldSnooze = intent.getStringExtra(ReminderScheduler.EXTRA_SNOOZE_ID)
+        if (oldSnooze != null) {
+            ReminderScheduler.completeSnooze(context, oldSnooze)
+            return
+        }
+        // When Jayvis is off, never open the microphone and never speak without permission.
+        if (com.jayvis.talk.data.AssistantControl.isOff(context)) {
             showFullScreenReminderNotification(context, hour, minute, text, url)
             return
         }
-        if (direct) showFullScreenReminderNotification(context, hour, minute, text, url)
 
         val svcIntent = Intent(context, JayvisVoiceService::class.java).apply {
             action = JayvisVoiceService.ACTION_SPEAK_REMINDER
@@ -52,7 +55,7 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 context.startService(svcIntent)
             } catch (_: Exception) {
-                showFullScreenReminderNotification(context, hour, minute, text, url)
+                // Do not reveal the reminder or speak it without permission.
             }
         }
     }
@@ -92,7 +95,7 @@ class ReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val displayText = com.jayvis.talk.core.VoiceRules.stripFlags(text)
+        val displayText = com.jayvis.talk.core.VoiceRules.OPENER
         val timeLabel = "%02d:%02d".format(hour, minute)
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_sun_notif)

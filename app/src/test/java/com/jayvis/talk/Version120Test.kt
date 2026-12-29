@@ -28,21 +28,20 @@ class Version120Test {
         assertEquals(Consent.UNKNOWN, VoiceRules.consent(""))
         assertEquals(Consent.UNKNOWN, VoiceRules.consent("the weather today"))
         assertEquals(15_000L, VoiceRules.CONSENT_LISTEN_MS)
-        assertEquals(600_000L, VoiceRules.SNOOZE_MS)
     }
 
     @Test fun proactiveReminderAsksBeforeSpeakingContent() {
         val sm = ConversationStateMachine()
         val reminder = DayReminder(8, 0, "Drink some water", "https://example.com")
-        assertEquals("Can I talk to you, ma'am?", spoken(sm.onProactiveReminder(reminder)))
+        assertEquals("Ma'am, can I talk to you?", spoken(sm.onProactiveReminder(reminder)))
         assertEquals(reminder, sm.awaitingConsent)
         assertNull(sm.pendingUrl)
         assertEquals(AssistantState.LISTENING, sm.onTtsFinished().newState)
-        assertTrue(spoken(sm.onReminderTriggered(reminder)).startsWith("Drink some water"))
+        assertTrue(spoken(sm.onReminderTriggered(reminder)).startsWith("Here is your reminder. Drink some water"))
         assertNull(sm.awaitingConsent)
     }
 
-    @Test fun classAnnouncementsAndFlaggedLinesSpeakDirectly() {
+    @Test fun classAnnouncementsAndFlaggedLinesAlsoAskPermission() {
         val lines = listOf(
             "Your class starts now", "Go to YN501MA", "FN302 batch", "AN405",
             "Room 204", "Doubt session", "CAMP assembly", "[class] Meet the students",
@@ -53,8 +52,9 @@ class Version120Test {
             assertTrue(line, reminder.isClassAnnouncement)
             val sm = ConversationStateMachine()
             val text = spoken(sm.onProactiveReminder(reminder))
-            assertEquals(VoiceRules.stripFlags(line), text)
-            assertNull(sm.awaitingConsent)
+            assertEquals("Ma'am, can I talk to you?", text)
+            assertEquals(reminder, sm.awaitingConsent)
+            assertNull(sm.pendingUrl)
         }
         for (line in listOf("Drink water", "Take your calcium", "An apple a day", "[ask] Prepare for class")) {
             assertFalse(line, VoiceRules.isClassAnnouncement(line))

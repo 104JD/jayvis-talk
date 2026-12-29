@@ -33,7 +33,7 @@ object BoundedCall {
     }
 
     class CancelledException : RuntimeException("Request cancelled")
-    class DeadlineException : java.net.SocketTimeoutException("Gemini did not answer within the time limit")
+    class DeadlineException : java.net.SocketTimeoutException("Operation did not finish within the time limit")
 
     private val local = ThreadLocal<Handle?>()
     private val active = AtomicInteger(0)
@@ -67,7 +67,7 @@ object BoundedCall {
         }
         val thread = Thread({
             try { task.run() } finally { active.decrementAndGet() }
-        }, "Jayvis-Gemini")
+        }, "Jayvis-BoundedCall")
         thread.isDaemon = true
         thread.start()
         try {

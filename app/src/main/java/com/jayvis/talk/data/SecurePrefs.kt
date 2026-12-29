@@ -2,8 +2,6 @@ package com.jayvis.talk.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.jayvis.talk.core.DayReminder
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,55 +9,22 @@ import org.json.JSONObject
 class SecurePrefs(context: Context) {
     private val appContext = context.applicationContext
 
-    private val encryptedPrefs: SharedPreferences by lazy {
-        try {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                appContext,
-                "jayvis_talk_secure_prefs",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) {
-            appContext.getSharedPreferences("jayvis_talk_secure_fallback", Context.MODE_PRIVATE)
-        }
-    }
-
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("jayvis_talk_prefs", Context.MODE_PRIVATE)
 
-    var apiKey: String
-        get() {
-            val fallback = appContext.getSharedPreferences("jayvis_talk_secure_fallback", Context.MODE_PRIVATE)
-            val stored = try {
-                encryptedPrefs.getString(KEY_API, null)
-            } catch (_: Exception) {
-                null
-            }
-            return com.jayvis.talk.core.GeminiSupport.cleanKey(
-                stored ?: fallback.getString(KEY_API, "").orEmpty()
-            )
+    init {
+        if (!prefs.getBoolean("offline_migration_130", false)) {
+            Thread {
+                try {
+                    for (name in listOf("jayvis_talk_secure_prefs", "jayvis_talk_secure_fallback")) {
+                        if (android.os.Build.VERSION.SDK_INT >= 24) appContext.deleteSharedPreferences(name)
+                    }
+                    prefs.edit().remove("gemini_model").remove("use_google_speech_engine")
+                        .putBoolean("offline_migration_130", true).apply()
+                } catch (_: Exception) {}
+            }.start()
         }
-        set(value) {
-            val clean = com.jayvis.talk.core.GeminiSupport.cleanKey(value)
-            val changed = clean != apiKey
-            encryptedPrefs.edit().putString(KEY_API, clean).apply()
-            if (changed) GeminiClient.clearCache(appContext)
-        }
-
-    var modelName: String
-        get() {
-            val saved = prefs.getString(KEY_MODEL, DEFAULT_MODEL).orEmpty().trim()
-            // v1.0.0 default; retired models are routed/removed by Google, so move to a current flash model.
-            if (saved.isEmpty() || saved in RETIRED_DEFAULTS) return DEFAULT_MODEL
-            return saved
-        }
-        set(value) {
-            prefs.edit().putString(KEY_MODEL, value.trim().ifBlank { DEFAULT_MODEL }).apply()
-        }
+    }
 
     /** "auto", "en-IN", or "hi-IN" */
     var languageMode: String
@@ -78,12 +43,6 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_WAKE_PHRASE, true)
         set(value) {
             prefs.edit().putBoolean(KEY_WAKE_PHRASE, value).apply()
-        }
-
-    var useGoogleSpeechEngine: Boolean
-        get() = prefs.getBoolean("use_google_speech_engine", false)
-        set(value) {
-            prefs.edit().putBoolean("use_google_speech_engine", value).apply()
         }
 
     var lastCalendarSyncEpochMs: Long
@@ -134,12 +93,6 @@ class SecurePrefs(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.6-flash"
-        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        val MODEL_FALLBACKS = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest")
-        private val RETIRED_DEFAULTS = setOf("gemini-2.5-flash", "gemini-2.0-flash")
-        private const val KEY_API = "gemini_api_key"
-        private const val KEY_MODEL = "gemini_model"
         private const val KEY_LANG = "language_mode"
         private const val KEY_ALWAYS_LISTEN = "always_listen"
         private const val KEY_WAKE_PHRASE = "wake_phrase_enabled"

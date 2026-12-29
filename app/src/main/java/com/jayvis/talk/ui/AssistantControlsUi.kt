@@ -63,6 +63,11 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
         ).apply { topMargin = dp(6) })
 
+        root.addView(HelpUi.button(activity, "What Jayvis can do") { HelpUi.show(activity) }, 3,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply {
+                topMargin = dp(6)
+            })
+
         power.setOnClickListener {
             if (AssistantControl.isOff(activity)) turnOn() else turnOff()
         }

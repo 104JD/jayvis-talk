@@ -3,9 +3,8 @@ package com.jayvis.talk.core
 enum class Consent { YES, NO, UNKNOWN }
 
 object VoiceRules {
-    const val OPENER = "Can I talk to you, ma'am?"
+    const val OPENER = "Ma'am, can I talk to you?"
     const val CONSENT_LISTEN_MS = 15_000L
-    const val SNOOZE_MS = 10 * 60_000L
 
     fun normalize(text: String): String =
         text.lowercase()
@@ -17,7 +16,7 @@ object VoiceRules {
     fun isOffCommand(text: String): Boolean {
         var s = normalize(text)
         val original = s
-        s = s.replace(Regex("^(hey |ok |okay |please )?(jayvis|jarvis|javis|jevis|jeyvis|जार्विस|जेविस|जयविस) ?"), "").trim()
+        s = s.replace(Regex("^(hey |ok |okay |please )?(jayvis|jarvis|javis|jevis|jeyvis|jay vis|jay vice|जार्विस|जेविस|जयविस) ?"), "").trim()
         s = s.replace(Regex("^(please|ab|abhi) "), "").trim()
         s = s.replace(Regex(" (please|now|jayvis|jarvis)$"), "").trim()
         if ((s == "off" || s == "ऑफ" || s == "ऑफ़") && original == s) return false
@@ -30,24 +29,27 @@ object VoiceRules {
     }
 
     fun consent(text: String): Consent {
-        val s = normalize(text)
+        // Only a clear, complete answer grants permission.
+        if (text.contains("[unk]")) return Consent.UNKNOWN
+        val s = CommandParser.clean(text)
         if (s.isBlank()) return Consent.UNKNOWN
-        val padded = " $s "
-        fun has(words: List<String>) = words.any { padded.contains(" $it ") }
+        fun normalized(values: List<String>) = values.map { CommandParser.clean(it) }.toSet()
 
-        val no = listOf(
-            "no", "nope", "not now", "later", "baad mein", "baad me", "baad men",
-            "nahi", "nahin", "nai", "don't", "dont", "busy", "abhi nahi", "stop",
-            "नहीं", " नही", "नही", "ना", "बाद में", "बाद मे", "अभी नहीं", "रुको"
-        )
-        if (has(no)) return Consent.NO
-        val yes = listOf(
-            "yes", "yeah", "yep", "yup", "sure", "haan", "han", "ha", "haa", "haan ji",
-            "ok", "okay", "bolo", "boliye", "bol", "go ahead", "tell me", "please",
-            "of course", "ji", "ji haan", "kya hai", "saying", "हाँ", "हां", "हा",
-            "हाँ जी", "जी", "बोलो", "बोलिए", "बताओ", "ओके", "ठीक है", "theek hai", "play"
-        )
-        return if (has(yes)) Consent.YES else Consent.UNKNOWN
+        val no = normalized(listOf(
+            "ok but later","no don't","no","nope","no thanks","no thank you","not now","later","later please","skip",
+            "baad mein","baad me","baad men","nahi","nahin","nai","don't","dont","busy","i'm busy",
+            "abhi nahi","stop","नहीं","नही","ना","बाद में","बाद मे","अभी नहीं","रुको",
+            "बाद में बताना","नहीं अभी नहीं","बस"
+        ))
+        if (s in no) return Consent.NO
+        val yes = normalized(listOf(
+            "yes","yes please","yeah","yep","yup","sure","haan","han","ha","haa","haan ji",
+            "ok","okay","bolo","boliye","bol","go ahead","tell me","please","of course",
+            "sure go ahead","जी बोलिए","ji","ji haan","yes tell me","yes go ahead","yes jarvis",
+            "हाँ","हां","हा","हाँ जी","हां जी","जी हाँ","जी हां","जी","बोलो","बोलिए",
+            "बताओ","बताइए","ओके","ठीक है","theek hai","हाँ बोलो","हां बोलो"
+        ))
+        return if (s in yes) Consent.YES else Consent.UNKNOWN
     }
 
     private val directFlags = Regex("(?i)\\[(class|direct|announce|announcement)\\]")

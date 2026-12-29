@@ -5,7 +5,6 @@ import com.jayvis.talk.core.AssistantState
 import com.jayvis.talk.core.ConversationStateMachine
 import com.jayvis.talk.core.DayReminder
 import com.jayvis.talk.core.ListenLoopPolicy
-import com.jayvis.talk.core.TranscriptPicker
 import com.jayvis.talk.core.RecognizerRecovery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,22 +53,6 @@ class ListenLoopPolicyTest {
     }
 }
 
-class TranscriptPickerTest {
-    @Test
-    fun fallsBackToPartialWhenFinalIsEmpty() {
-        assertEquals("play the lecture", TranscriptPicker.pick(listOf("", "  "), "play the lecture"))
-        assertEquals("what's next", TranscriptPicker.pick(listOf("what's next", "what next"), "what"))
-        assertEquals("", TranscriptPicker.pick(null, null))
-    }
-
-    @Test
-    fun findsWakePhraseInAnyCandidate() {
-        assertEquals("jarvis what is next", TranscriptPicker.pickWake(listOf("service what is next", "jarvis what is next"), null))
-        assertNull(TranscriptPicker.pickWake(listOf("good morning"), "hello"))
-        assertEquals("Jayvis", TranscriptPicker.pickWake(emptyList(), "Jayvis"))
-    }
-}
-
 class TalkLoopStateMachineTest {
     @Test
     fun afterSpeakingItListensAndSilenceReturnsToWakeListening() {
@@ -99,7 +82,7 @@ class TalkLoopStateMachineTest {
     }
 
     @Test
-    fun geminiErrorIsSpokenThenReturnsToStandby() {
+    fun offlineErrorIsSpokenThenReturnsToStandby() {
         val sm = ConversationStateMachine(alwaysListenInForeground = true, wakePhraseEnabled = true)
         sm.onStartConversation()
         sm.onUserSpeech("hello")

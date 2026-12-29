@@ -75,12 +75,16 @@ class AlarmTtsManager(private val context: Context) {
         })
     }
 
+    var lastVoiceMissing = false
+        private set
+
     fun speak(
         text: String,
         preferredLanguage: String = "auto",
         boostAlarmVolume: Boolean = false,
         onComplete: () -> Unit
     ) {
+        lastVoiceMissing = false
         val chunks = TextChunker.splitIntoChunks(text)
         if (chunks.isEmpty()) {
             mainHandler.post(onComplete)
@@ -146,7 +150,20 @@ class AlarmTtsManager(private val context: Context) {
         speechWatchdog = timeout
         mainHandler.postDelayed(timeout, (15_000L + text.length * 110L).coerceAtMost(120_000L))
 
-        selectBestVoice(text, preferredLanguage)
+        if (!selectBestVoice(text, preferredLanguage)) {
+            JayvisRuntimeBus.update {
+                it.copy(lastError = if (TextChunker.containsDevanagari(text))
+                    "Install an offline Hindi voice in Android text-to-speech settings."
+                else "Install an offline English voice in Android text-to-speech settings.")
+            }
+            // A missing consent question must not lead to disclosure of the reminder.
+            lastVoiceMissing = true
+            if (text == com.jayvis.talk.core.VoiceRules.OPENER) {
+                onCompleteCallback = null
+            }
+            finishBatch()
+            return
+        }
         speakNextChunk()
     }
 
@@ -167,30 +184,25 @@ class AlarmTtsManager(private val context: Context) {
         isReady = false
     }
 
-    private fun selectBestVoice(text: String, preferredLanguage: String) {
-        val engine = tts ?: return
-        val targetLocale = when {
-            TextChunker.containsDevanagari(text) -> Locale("hi", "IN")
-            preferredLanguage == "hi-IN" -> Locale("hi", "IN")
-            else -> Locale("en", "IN")
-        }
-        val res = engine.setLanguage(targetLocale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale("en", "IN"))
-        }
+    private fun selectBestVoice(text: String, preferredLanguage: String): Boolean {
+        val engine = tts ?: return false
+        val hindi = TextChunker.containsDevanagari(text) ||
+            (preferredLanguage == "hi-IN" && TextChunker.containsDevanagari(text))
+        val target = if (hindi) Locale("hi", "IN") else Locale("en", "IN")
         try {
-            val voices = engine.voices ?: return
-            val preferred = voices.firstOrNull { v ->
-                v.locale.language == targetLocale.language &&
-                    v.locale.country == targetLocale.country &&
-                    !v.isNetworkConnectionRequired
-            } ?: voices.firstOrNull { v ->
-                v.locale.language == targetLocale.language && v.locale.country == targetLocale.country
+            val voices = (engine.voices ?: emptySet()).filter { v ->
+                v.locale.language == target.language &&
+                    !v.isNetworkConnectionRequired &&
+                    !(v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) ?: false)
             }
-            if (preferred != null) {
-                engine.voice = preferred
-            }
+            val preferred = voices.sortedWith(
+                compareByDescending<android.speech.tts.Voice> { it.locale.country == target.country }
+                    .thenByDescending { it.quality }
+                    .thenBy { it.name }
+            ).firstOrNull() ?: return false
+            return engine.setVoice(preferred) == TextToSpeech.SUCCESS
         } catch (_: Exception) {
+            return false
         }
     }
 

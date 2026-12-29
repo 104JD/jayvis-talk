@@ -38,13 +38,22 @@ object CalendarSyncManager {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun syncTodayReminders(context: Context, prefs: SecurePrefs): List<DayReminder> {
-        val key = todayKey()
+    fun readDay(context: Context, prefs: SecurePrefs, offset: Int): List<DayReminder> {
+        if (offset == 0) return syncDay(context, prefs, 0)
+        return syncDay(context, prefs, offset)
+    }
+
+    fun syncTodayReminders(context: Context, prefs: SecurePrefs): List<DayReminder> = syncDay(context, prefs, 0)
+
+    private fun syncDay(context: Context, prefs: SecurePrefs, offset: Int): List<DayReminder> {
+        val targetDay = Calendar.getInstance(IST).apply { add(Calendar.DAY_OF_MONTH, offset) }
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = IST }
+        val key = fmt.format(targetDay.time)
         if (!hasCalendarPermission(context)) {
             return prefs.loadTodayReminders(key)
         }
 
-        val cal = Calendar.getInstance(IST).apply {
+        val cal = (targetDay.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
@@ -79,7 +88,7 @@ object CalendarSyncManager {
                 val beginIdx = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
 
                 val todayUtcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                    val istNow = Calendar.getInstance(IST)
+                    val istNow = targetDay
                     set(istNow.get(Calendar.YEAR), istNow.get(Calendar.MONTH), istNow.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
@@ -114,8 +123,10 @@ object CalendarSyncManager {
             .distinctBy { "${it.hour}:${it.minute}|${it.text}" }
             .sortedBy { it.minuteOfDay }
 
-        prefs.saveTodayReminders(key, deduped)
-        prefs.lastCalendarSyncEpochMs = System.currentTimeMillis()
+        if (offset == 0) {
+            prefs.saveTodayReminders(key, deduped)
+            prefs.lastCalendarSyncEpochMs = System.currentTimeMillis()
+        }
         return deduped
     }
 }

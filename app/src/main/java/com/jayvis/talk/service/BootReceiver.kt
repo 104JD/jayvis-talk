@@ -27,6 +27,7 @@ class BootReceiver : BroadcastReceiver() {
                 ReminderScheduler.scheduleTodayReminders(context, reminders)
                 ReminderScheduler.scheduleCalendarSyncs(context)
                 ReminderScheduler.restoreSnoozes(context)
+                LocalReminders.restore(context)
 
                 if (!com.jayvis.talk.data.AssistantControl.isOff(context)) {
                 val svcIntent = Intent(context, JayvisVoiceService::class.java).apply {

@@ -44,7 +44,7 @@ object SpeakerFeatures {
     }
 
     fun pcm(wav: ByteArray): ShortArray {
-        val w = GeminiSupport.normalizeWav(wav)
+        val w = WavAudio.normalizeWav(wav)
         // Normalized clips are produced by WavEncoder with the standard 44-byte header.
         val data = String(w, 36, 4, Charsets.US_ASCII)
         val offset = if (data == "data") 44 else findData(w)

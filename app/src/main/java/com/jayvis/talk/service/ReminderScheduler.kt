@@ -51,59 +51,29 @@ object ReminderScheduler {
         context.getSharedPreferences("jayvis_snoozes", Context.MODE_PRIVATE)
 
     @Synchronized
-    fun scheduleSnooze(context: Context, reminder: DayReminder) {
-        val now = System.currentTimeMillis()
-        val at = now + com.jayvis.talk.core.VoiceRules.SNOOZE_MS
-        val id = java.util.UUID.randomUUID().toString()
-        val sp = snoozes(context)
-        val o = org.json.JSONObject().apply {
-            put("hour", reminder.hour)
-            put("minute", reminder.minute)
-            put("text", reminder.text)
-            if (reminder.url != null) put("url", reminder.url)
-            put("at", at)
-        }
-        sp.edit().putString(id, o.toString()).commit()
-        setSnoozeAlarm(context, id, reminder, at)
-    }
-
-    private fun setSnoozeAlarm(context: Context, id: String, reminder: DayReminder, at: Long) {
-        val intent = Intent(context, ReminderReceiver::class.java).apply {
-            action = ReminderReceiver.ACTION_FIRE_REMINDER
-            data = android.net.Uri.parse("jayvis-snooze://reminder/" + id)
-            putExtra(EXTRA_SNOOZE_ID, id)
-            putExtra(ReminderReceiver.EXTRA_HOUR, reminder.hour)
-            putExtra(ReminderReceiver.EXTRA_MINUTE, reminder.minute)
-            putExtra(ReminderReceiver.EXTRA_TEXT, reminder.text)
-            if (reminder.url != null) putExtra(ReminderReceiver.EXTRA_URL, reminder.url)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context, 6000, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        scheduleExact(context, am, at, pi)
-    }
-
-    @Synchronized
     fun completeSnooze(context: Context, id: String?) {
         if (id != null) snoozes(context).edit().remove(id).commit()
     }
 
     @Synchronized
     fun restoreSnoozes(context: Context) {
-        for ((id, value) in snoozes(context).all) {
-            try {
-                val o = org.json.JSONObject(value as String)
-                val reminder = DayReminder(
-                    o.getInt("hour"), o.getInt("minute"), o.getString("text"),
-                    if (o.has("url")) o.getString("url") else null
-                )
-                setSnoozeAlarm(context, id, reminder, maxOf(o.getLong("at"), System.currentTimeMillis() + 2000L))
-            } catch (_: Exception) {
-                snoozes(context).edit().remove(id).apply()
+        // Retries saved by older versions are cancelled; declined reminders are now skipped.
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        for (id in snoozes(context).all.keys) {
+            val intent = Intent(context, ReminderReceiver::class.java).apply {
+                action = ReminderReceiver.ACTION_FIRE_REMINDER
+                data = android.net.Uri.parse("jayvis-snooze://reminder/" + id)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context, 6000, intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
             }
         }
+        snoozes(context).edit().clear().commit()
     }
 
     const val EXTRA_SNOOZE_ID = "extra_snooze_id"

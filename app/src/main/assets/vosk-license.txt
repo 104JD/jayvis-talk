@@ -1,0 +1,10 @@
+Vosk Android 0.3.75 — Alpha Cephei — Apache License 2.0
+https://github.com/alphacep/vosk-api
+JNA — Apache License 2.0 / LGPL 2.1 — https://github.com/java-native-access/jna
+
+Bundled speech models, both Apache License 2.0:
+- vosk-model-small-en-in-0.4
+- vosk-model-small-hi-0.22
+https://alphacephei.com/vosk/models
+
+See apache-2.0.txt.

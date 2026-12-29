@@ -126,18 +126,6 @@ class DirectAudioTest {
         assertTrue(g.canSend(70000))
     }
 
-    @Test fun parsesDelimitedAndFencedReplies() {
-        val fence = "\u0060\u0060\u0060json\n"
-        val end = "\n\u0060\u0060\u0060"
-        val json = AudioPrompt.parseOrNull(fence + "{\"transcript\":\"नमस्ते\",\"reply\":\"Hello\"}" + end) {
-            AudioReply("नमस्ते", "Hello")
-        }
-        assertEquals(AudioReply("नमस्ते", "Hello"), json)
-        val delimited = AudioPrompt.parseOrNull("YOU: play ||| JAYVIS: ") { null }
-        assertEquals(AudioReply("play", ""), delimited)
-        assertNull(AudioPrompt.parseOrNull("{broken", { null }))
-    }
-
     @Test fun audioTranscriptOpensReminderLinkAndMatchesHindiWakeWord() {
         val sm = ConversationStateMachine(alwaysListenInForeground = true, wakePhraseEnabled = true)
         sm.onReminderTriggered(DayReminder(9, 0, "Listen to the lecture", "https://example.com/lecture"))

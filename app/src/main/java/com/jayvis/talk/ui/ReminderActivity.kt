@@ -118,8 +118,13 @@ class ReminderActivity : Activity() {
         reminderUrl = intent?.getStringExtra(ReminderReceiver.EXTRA_URL)
 
         timeBadge.text = "%02d:%02d".format(hour, minute)
-        reminderMessage.text = com.jayvis.talk.core.VoiceRules.stripFlags(text).ifBlank { "Your Jayvis reminder is here, Jaya." }
-        playUrlBtn.visibility = if (reminderUrl != null) View.VISIBLE else View.GONE
+        reminderMessage.text = com.jayvis.talk.core.VoiceRules.OPENER + "\nTap here to show the reminder."
+        playUrlBtn.visibility = View.GONE
+        reminderMessage.setOnClickListener {
+            reminderMessage.text = com.jayvis.talk.core.ReminderSpeech.clean(text)
+            playUrlBtn.visibility = if (reminderUrl != null) View.VISIBLE else View.GONE
+            reminderMessage.setOnClickListener(null)
+        }
     }
 
     private fun configureLockScreenWake() {
@@ -140,5 +145,13 @@ class ReminderActivity : Activity() {
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    override fun onResume() {
+        super.onResume()
+        com.jayvis.talk.service.ExternalLauncher.resumed(this)
+    }
+    override fun onPause() {
+        com.jayvis.talk.service.ExternalLauncher.paused(this)
+        super.onPause()
     }
 }
