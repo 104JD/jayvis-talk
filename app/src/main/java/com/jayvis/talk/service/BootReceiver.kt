@@ -26,13 +26,16 @@ class BootReceiver : BroadcastReceiver() {
                 val reminders = CalendarSyncManager.syncTodayReminders(context, prefs)
                 ReminderScheduler.scheduleTodayReminders(context, reminders)
                 ReminderScheduler.scheduleCalendarSyncs(context)
+                ReminderScheduler.restoreSnoozes(context)
 
+                if (!com.jayvis.talk.data.AssistantControl.isOff(context)) {
                 val svcIntent = Intent(context, JayvisVoiceService::class.java).apply {
                     this.action = JayvisVoiceService.ACTION_START_STANDBY
                 }
                 try {
                     ContextCompat.startForegroundService(context, svcIntent)
                 } catch (_: Exception) {
+                }
                 }
             } catch (_: Exception) {
             } finally {

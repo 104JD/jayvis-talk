@@ -99,13 +99,13 @@ class TalkLoopStateMachineTest {
     }
 
     @Test
-    fun geminiErrorIsSpokenThenListensAgain() {
+    fun geminiErrorIsSpokenThenReturnsToStandby() {
         val sm = ConversationStateMachine(alwaysListenInForeground = true, wakePhraseEnabled = true)
         sm.onStartConversation()
         sm.onUserSpeech("hello")
         val err = sm.onLlmError("Sorry Jaya, I couldn't reach the internet.")
         val speak = err.actions.filterIsInstance<AssistantAction.Speak>().single()
         assertTrue(speak.text.contains("internet"))
-        assertEquals(AssistantState.LISTENING, sm.onTtsFinished().newState)
+        assertEquals(AssistantState.WAKE_LISTENING, sm.onTtsFinished().newState)
     }
 }

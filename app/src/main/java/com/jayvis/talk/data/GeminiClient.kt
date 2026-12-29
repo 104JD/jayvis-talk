@@ -55,7 +55,13 @@ class GeminiClient(context: Context) {
         null
     }
 
-    @Synchronized
+    private val activeCalls = java.util.Collections.synchronizedSet(mutableSetOf<com.jayvis.talk.core.BoundedCall.Handle>())
+
+    fun cancelActive() {
+        val calls = synchronized(activeCalls) { activeCalls.toList().also { activeCalls.clear() } }
+        calls.forEach { it.cancel() }
+    }
+
     fun generateReply(
         apiKey: String,
         model: String,
@@ -65,6 +71,43 @@ class GeminiClient(context: Context) {
         wav: ByteArray? = null,
         wakeCheck: Boolean = false,
         refreshModels: Boolean = false
+    ): GeminiResult {
+        var own: com.jayvis.talk.core.BoundedCall.Handle? = null
+        return try {
+            com.jayvis.talk.core.BoundedCall.run(
+                timeoutMs = TIMEOUT_MS,
+                onStart = { handle ->
+                    own = handle
+                    activeCalls.add(handle)
+                },
+                block = {
+                    generateReplyInternal(apiKey, model, systemPrompt, history, userMessage, wav, wakeCheck, refreshModels)
+                }
+            )
+        } catch (e: com.jayvis.talk.core.BoundedCall.DeadlineException) {
+            GeminiResult.Failure(
+                "Gemini took too long to answer. Please try again.",
+                "Gemini timeout: no answer within 30 seconds"
+            )
+        } catch (e: com.jayvis.talk.core.BoundedCall.CancelledException) {
+            GeminiResult.Failure("The Gemini request was cancelled.", "Gemini request cancelled")
+        } catch (e: Exception) {
+            val err = GeminiSupport.exception(e, connected(), GeminiSupport.cleanKey(apiKey))
+            GeminiResult.Failure(err.spoken, err.detail)
+        } finally {
+            own?.let { activeCalls.remove(it) }
+        }
+    }
+
+    private fun generateReplyInternal(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        history: List<ChatTurn>,
+        userMessage: String,
+        wav: ByteArray?,
+        wakeCheck: Boolean,
+        refreshModels: Boolean
     ): GeminiResult {
         val key = GeminiSupport.cleanKey(apiKey)
         if (key.isBlank()) {
@@ -288,14 +331,17 @@ class GeminiClient(context: Context) {
     }
 
     private fun request(url: String, key: String, body: String?): Http {
+        com.jayvis.talk.core.BoundedCall.check()
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000
-            readTimeout = 60_000
+            connectTimeout = 10_000
+            readTimeout = 25_000
             useCaches = false
             setRequestProperty("x-goog-api-key", key)
             setRequestProperty("Accept", "application/json")
         }
         try {
+            com.jayvis.talk.core.BoundedCall.current()?.onCancel { conn.disconnect() }
+            com.jayvis.talk.core.BoundedCall.check()
             if (body == null) {
                 conn.requestMethod = "GET"
             } else {
@@ -321,6 +367,7 @@ class GeminiClient(context: Context) {
     }
 
     companion object {
+        const val TIMEOUT_MS = 30_000L
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
         fun clearCache(context: Context) {

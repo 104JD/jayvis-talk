@@ -16,7 +16,9 @@ data class AssistantUiSnapshot(
     val serviceRunning: Boolean = false,
     val lastError: String = "",
     val micTrail: String = "Mic: not started",
-    val micTest: String = ""
+    val micTest: String = "",
+    val enrollment: String = "",
+    val enrolling: Boolean = false
 )
 
 object JayvisRuntimeBus {

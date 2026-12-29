@@ -243,6 +243,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun sendServiceAction(action: String) {
+        if (com.jayvis.talk.data.AssistantControl.isOff(this)) return
         val intent = Intent(this, JayvisVoiceService::class.java).apply {
             this.action = action
         }

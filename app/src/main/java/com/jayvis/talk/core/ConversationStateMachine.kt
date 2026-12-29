@@ -47,15 +47,59 @@ class ConversationStateMachine(
     var listeningAfterReminder: Boolean = false
         private set
 
+    var awaitingConsent: DayReminder? = null
+        private set
+    private var returnIdleAfterSpeech = false
+
+    fun onProactiveReminder(reminder: DayReminder): StateTransition {
+        returnIdleAfterSpeech = false
+        if (reminder.isClassAnnouncement) {
+            awaitingConsent = null
+            return onReminderTriggered(reminder)
+        }
+        awaitingConsent = reminder
+        activeReminder = reminder
+        pendingUrl = null
+        listeningAfterReminder = false
+        state = AssistantState.SPEAKING
+        return StateTransition(
+            state,
+            listOf(
+                AssistantAction.StopTts,
+                AssistantAction.Speak(VoiceRules.OPENER, isReminder = false, boostAlarmVolume = true)
+            )
+        )
+    }
+
+    fun takeConsentReminder(): DayReminder? {
+        val r = awaitingConsent
+        awaitingConsent = null
+        return r
+    }
+
+    fun clearConsent() {
+        awaitingConsent = null
+        returnIdleAfterSpeech = false
+    }
+
+    fun dismissReminder(): StateTransition {
+        awaitingConsent = null
+        activeReminder = null
+        pendingUrl = null
+        listeningAfterReminder = false
+        return returnToStandby()
+    }
+
     fun onReminderTriggered(reminder: DayReminder): StateTransition {
+        awaitingConsent = null
         activeReminder = reminder
         pendingUrl = reminder.url
         listeningAfterReminder = true
         state = AssistantState.REMINDER_SPEAKING
         val spoken = if (reminder.url != null) {
-            "${reminder.text}. Say play if you want me to open it."
+            reminder.spokenText + ". Say play if you want me to open it."
         } else {
-            reminder.text
+            reminder.spokenText
         }
         return StateTransition(
             newState = state,
@@ -71,6 +115,10 @@ class ConversationStateMachine(
     }
 
     fun onTtsFinished(): StateTransition {
+        if (returnIdleAfterSpeech) {
+            returnIdleAfterSpeech = false
+            return returnToStandby()
+        }
         return when (state) {
             AssistantState.REMINDER_SPEAKING, AssistantState.SPEAKING -> {
                 if (state == AssistantState.SPEAKING) listeningAfterReminder = false
@@ -86,6 +134,7 @@ class ConversationStateMachine(
 
     /** Starts (or restarts) a hands-free conversation turn: Jayvis listens without any tap. */
     fun onStartConversation(): StateTransition {
+        clearConsent()
         listeningAfterReminder = false
         state = AssistantState.LISTENING
         return StateTransition(
@@ -98,6 +147,7 @@ class ConversationStateMachine(
     }
 
     fun onBargeIn(): StateTransition {
+        clearConsent()
         state = AssistantState.LISTENING
         return StateTransition(
             newState = state,
@@ -188,6 +238,7 @@ class ConversationStateMachine(
     }
 
     fun onLlmError(friendlyMessage: String): StateTransition {
+        returnIdleAfterSpeech = true
         state = AssistantState.SPEAKING
         return StateTransition(
             newState = state,
@@ -235,6 +286,8 @@ class ConversationStateMachine(
     }
 
     fun returnToStandby(): StateTransition {
+        awaitingConsent = null
+        returnIdleAfterSpeech = false
         return if (wakePhraseEnabled) {
             state = AssistantState.WAKE_LISTENING
             StateTransition(

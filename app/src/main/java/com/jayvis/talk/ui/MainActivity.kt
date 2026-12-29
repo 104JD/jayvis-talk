@@ -74,12 +74,18 @@ class MainActivity : Activity() {
         nextReminderText = findViewById(R.id.nextReminderText)
         nextReminderPlayBtn = findViewById(R.id.nextReminderPlayBtn)
 
+        controlsUi = AssistantControlsUi(this) { requestEssentialPermissions() }
+
         findViewById<View>(R.id.settingsBtn).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
         // Tapping the glowing sun acts as instant barge-in or starts listening
         orbView.setOnClickListener {
+            if (com.jayvis.talk.data.AssistantControl.isOff(this)) {
+                android.widget.Toast.makeText(this, "Tap the top button to turn Jayvis on", android.widget.Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             if (!hasMicPermission()) {
                 requestEssentialPermissions()
                 return@setOnClickListener
@@ -125,6 +131,7 @@ class MainActivity : Activity() {
     }
 
     private var micTestUi: MicTestUi? = null
+    private var controlsUi: AssistantControlsUi? = null
 
     private val levelListener: (Int) -> Unit = { level ->
         val bar = findViewById<android.widget.ProgressBar>(R.id.micLevelBar)
@@ -137,6 +144,7 @@ class MainActivity : Activity() {
         super.onStart()
         if (micTestUi == null) micTestUi = MicTestUi(this, R.id.micTrailText)
         micTestUi?.start()
+        controlsUi?.start()
         JayvisRuntimeBus.addLevelListener(levelListener)
         JayvisRuntimeBus.addListener(snapshotListener)
     }
@@ -146,6 +154,19 @@ class MainActivity : Activity() {
         updateGreeting()
         refreshPills()
         updateSetupBanner()
+        controlsUi?.render()
+
+        if (com.jayvis.talk.data.AssistantControl.isOff(this)) {
+            statusText.text = "Jayvis is off • Microphone is off"
+            return
+        }
+        if (JayvisRuntimeBus.snapshot.enrolling ||
+            (JayvisRuntimeBus.snapshot.serviceRunning &&
+                JayvisRuntimeBus.snapshot.activeReminder != null &&
+                JayvisRuntimeBus.snapshot.state != AssistantState.IDLE &&
+                JayvisRuntimeBus.snapshot.state != AssistantState.WAKE_LISTENING)) {
+            return
+        }
 
         // Zero-touch startup: once mic permission is granted, keep service alive and listen immediately
         if (hasMicPermission()) {
@@ -168,6 +189,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         micTestUi?.stop()
+        controlsUi?.stop()
         JayvisRuntimeBus.removeLevelListener(levelListener)
         JayvisRuntimeBus.removeListener(snapshotListener)
         super.onStop()
@@ -191,8 +213,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderSnapshot(snap: AssistantUiSnapshot) {
+        controlsUi?.render()
         orbView.setAssistantState(snap.state)
-        statusText.text = snap.statusText
+        statusText.text = if (com.jayvis.talk.data.AssistantControl.isOff(this))
+            "Jayvis is off • Microphone is off" else snap.statusText
         findViewById<TextView>(R.id.micTrailText).text = snap.micTrail
         lastErrorText.text = if (snap.lastError.isNotBlank()) "Last issue: ${snap.lastError}" else "Last issue: none"
 
@@ -292,6 +316,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendServiceAction(action: String) {
+        if (com.jayvis.talk.data.AssistantControl.isOff(this)) return
         val intent = Intent(this, JayvisVoiceService::class.java).apply {
             this.action = action
             putExtra(JayvisVoiceService.EXTRA_FROM_VISIBLE_APP, true)

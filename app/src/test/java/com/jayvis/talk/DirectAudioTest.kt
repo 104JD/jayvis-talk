@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class DirectAudioTest {
+    @org.junit.Before fun resetNoise() { AudioVad.resetNoiseFloor() }
+
     private fun frame(amplitude: Int): ShortArray =
         ShortArray(320) { i -> (if (i % 2 == 0) amplitude else -amplitude).toShort() }
 

@@ -22,7 +22,8 @@ class AudioVad(
         data class Utterance(val wav: ByteArray) : Event()
     }
 
-    private var noiseFloor = 80.0
+    private var noiseFloor = rememberedNoise
+    private val recentLevels = ArrayDeque<Double>()
     private var startFrames = 0
     private var speechMs = 0L
     private var voicedMs = 0L
@@ -85,6 +86,18 @@ class AudioVad(
             diagnostic = Event.SilentMic
         }
 
+        recentLevels.addLast(rms)
+        while (recentLevels.size > 100) recentLevels.removeFirst() // about 2 seconds
+
+        if (recentLevels.size >= 50 && !inSpeech) {
+            val sorted = recentLevels.toDoubleArray()
+            java.util.Arrays.sort(sorted)
+            val quiet = sorted[sorted.size / 4]
+            if (quiet > noiseFloor * 1.5) noiseFloor += (quiet - noiseFloor) * 0.15
+        }
+        noiseFloor = noiseFloor.coerceIn(0.0, 6000.0)
+        rememberedNoise = noiseFloor
+
         val threshold = max(if (wakeMode) 350.0 else 220.0, noiseFloor * (if (wakeMode) 3.5 else 2.8))
 
         if (!inSpeech) {
@@ -97,7 +110,7 @@ class AudioVad(
                 startFrames = 0
                 // Track background noise only outside speech.
                 noiseFloor = if (rms < noiseFloor) noiseFloor * 0.8 + rms * 0.2 else noiseFloor * 0.97 + rms * 0.03
-                noiseFloor = min(noiseFloor, 2500.0)
+                noiseFloor = min(noiseFloor, 6000.0)
             }
             idleMs += ms
 
@@ -128,6 +141,15 @@ class AudioVad(
 
         val maxMs = if (wakeMode) WAKE_MAX_MS else MAX_UTTERANCE_MS
         if (silenceMs >= END_SILENCE_MS || speechMs >= maxMs) {
+            if (speechMs >= maxMs && recentLevels.size >= 50) {
+                // A recording that never ends is often continuous traffic or fan noise.
+                // Learn from its quieter parts for the following listening turn.
+                val sorted = recentLevels.toDoubleArray()
+                java.util.Arrays.sort(sorted)
+                noiseFloor = max(noiseFloor, min(6000.0, sorted[sorted.size / 4]))
+                rememberedNoise = noiseFloor
+                recentLevels.clear()
+            }
             inSpeech = false
             val data = clip.toByteArray()
             clip = ByteArrayOutputStream()
@@ -144,6 +166,8 @@ class AudioVad(
     }
 
     companion object {
+        @Volatile private var rememberedNoise = 80.0
+        fun resetNoiseFloor() { rememberedNoise = 80.0 }
         const val SAMPLE_RATE = 16000
         const val END_SILENCE_MS = 1200L
         const val MAX_UTTERANCE_MS = 20000L
@@ -222,6 +246,7 @@ Return a JSON object with exactly two fields:
 "reply": your spoken reply to her. Use an empty string if there is no intelligible speech.
 Understand both Hindi and English, including a mix of the two. Reply briefly.
 If she says "play" (or "chalao", "चलाओ", "प्ले करो") to play the current reminder's lecture, transcribe it as "play" and leave reply empty.
+If she wants to turn the assistant completely off, such as "Jayvis off", "band karo", "बंद करो" or "stop listening", transcribe those exact words and leave reply empty.
 If she says stop, bye, or that's all, transcribe it as "stop" and leave reply empty.
 """
 
@@ -229,6 +254,7 @@ If she says stop, bye, or that's all, transcribe it as "stop" and leave reply em
 This audio was captured while waiting for a wake word. Transcribe what was said.
 If the speaker did NOT address the assistant named "Jayvis" (also heard as Jarvis, जेविस or जार्विस), return an empty transcript and an empty reply.
 If the speaker said only the wake word, return the transcript "Jayvis" and an empty reply.
+Exception: if the speaker says "band karo", "बंद करो" or "stop listening", transcribe those exact words, even without the wake word.
 """
 
     fun parse(raw: String, jsonReader: (String) -> AudioReply?): AudioReply {

@@ -6,6 +6,12 @@ data class DayReminder(
     val text: String,
     val url: String? = null
 ) {
+    val isClassAnnouncement: Boolean
+        get() = VoiceRules.isClassAnnouncement(text)
+
+    val spokenText: String
+        get() = VoiceRules.stripFlags(text)
+
     val timeLabel: String
         get() = "%02d:%02d".format(hour, minute)
 

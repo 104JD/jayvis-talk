@@ -33,6 +33,9 @@ class AlarmTtsManager(private val context: Context) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
+    private var waitingForRoute: Runnable? = null
+    private var speechWatchdog: Runnable? = null
+
     init {
         initEngine()
     }
@@ -84,6 +87,29 @@ class AlarmTtsManager(private val context: Context) {
             return
         }
 
+        waitingForRoute?.let { mainHandler.removeCallbacks(it) }
+        waitingForRoute = null
+        if (BluetoothAudio.connecting) {
+            stopInternal(restoreVolume = true)
+            val began = android.os.SystemClock.elapsedRealtime()
+            val wait = object : Runnable {
+                override fun run() {
+                    waitingForRoute = null
+                    if (BluetoothAudio.connecting && android.os.SystemClock.elapsedRealtime() - began < 4000L) {
+                        waitingForRoute = this
+                        mainHandler.postDelayed(this, 100L)
+                    } else {
+                        if (BluetoothAudio.connecting) BluetoothAudio.fallbackToPhoneMic("Bluetooth mic did not connect")
+                        speak(text, preferredLanguage, boostAlarmVolume, onComplete)
+                    }
+                }
+            }
+            waitingForRoute?.let { mainHandler.removeCallbacks(it) }
+            waitingForRoute = wait
+            mainHandler.postDelayed(wait, 100L)
+            return
+        }
+
         if (!isReady) {
             pendingSpeakRequest = {
                 speak(text, preferredLanguage, boostAlarmVolume, onComplete)
@@ -106,15 +132,27 @@ class AlarmTtsManager(private val context: Context) {
         currentUtteranceBatchId = UUID.randomUUID().toString().take(8)
 
         requestAudioFocus()
-        if (boostAlarmVolume) {
+        if (boostAlarmVolume && !BluetoothAudio.bluetooth) {
             boostVolumeToMax()
         }
+
+        val batch = currentUtteranceBatchId
+        val timeout = Runnable {
+            if (currentUtteranceBatchId == batch && onCompleteCallback != null) {
+                try { tts?.stop() } catch (_: Exception) {}
+                finishBatch()
+            }
+        }
+        speechWatchdog = timeout
+        mainHandler.postDelayed(timeout, (15_000L + text.length * 110L).coerceAtMost(120_000L))
 
         selectBestVoice(text, preferredLanguage)
         speakNextChunk()
     }
 
     fun stop() {
+        waitingForRoute?.let { mainHandler.removeCallbacks(it) }
+        waitingForRoute = null
         pendingSpeakRequest = null
         stopInternal(restoreVolume = true)
     }
@@ -164,8 +202,14 @@ class AlarmTtsManager(private val context: Context) {
         }
         val chunk = pendingChunks.removeAt(0)
         val uttId = "$currentUtteranceBatchId-${pendingChunks.size}"
+        engine.setAudioAttributes(currentAttributes())
+        val stream = when {
+            BluetoothAudio.bluetooth && BluetoothAudio.communicationOutput -> AudioManager.STREAM_VOICE_CALL
+            BluetoothAudio.bluetooth -> AudioManager.STREAM_MUSIC
+            else -> AudioManager.STREAM_ALARM
+        }
         val params = Bundle().apply {
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, stream)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         val result = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, uttId)
@@ -189,6 +233,8 @@ class AlarmTtsManager(private val context: Context) {
     }
 
     private fun finishBatch() {
+        speechWatchdog?.let { mainHandler.removeCallbacks(it) }
+        speechWatchdog = null
         val cb = onCompleteCallback
         onCompleteCallback = null
         pendingChunks.clear()
@@ -198,6 +244,8 @@ class AlarmTtsManager(private val context: Context) {
     }
 
     private fun stopInternal(restoreVolume: Boolean) {
+        speechWatchdog?.let { mainHandler.removeCallbacks(it) }
+        speechWatchdog = null
         currentUtteranceBatchId = ""
         pendingChunks.clear()
         onCompleteCallback = null
@@ -231,11 +279,22 @@ class AlarmTtsManager(private val context: Context) {
         }
     }
 
+    private fun currentAttributes(): AudioAttributes {
+        if (!BluetoothAudio.bluetooth) return alarmAttributes
+        return AudioAttributes.Builder()
+            .setUsage(
+                if (BluetoothAudio.communicationOutput) AudioAttributes.USAGE_VOICE_COMMUNICATION
+                else AudioAttributes.USAGE_MEDIA
+            )
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
     private fun requestAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(alarmAttributes)
+                    .setAudioAttributes(currentAttributes())
                     .build()
                 focusRequest = req
                 audioManager.requestAudioFocus(req)

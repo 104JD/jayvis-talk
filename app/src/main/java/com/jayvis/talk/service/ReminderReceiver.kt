@@ -29,7 +29,15 @@ class ReminderReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
         }
 
-        showFullScreenReminderNotification(context, hour, minute, text, url)
+        ReminderScheduler.completeSnooze(context, intent.getStringExtra(ReminderScheduler.EXTRA_SNOOZE_ID))
+
+        val off = com.jayvis.talk.data.AssistantControl.isOff(context)
+        val direct = com.jayvis.talk.core.VoiceRules.isClassAnnouncement(text)
+        if (off && !direct) {
+            showFullScreenReminderNotification(context, hour, minute, text, url)
+            return
+        }
+        if (direct) showFullScreenReminderNotification(context, hour, minute, text, url)
 
         val svcIntent = Intent(context, JayvisVoiceService::class.java).apply {
             action = JayvisVoiceService.ACTION_SPEAK_REMINDER
@@ -44,11 +52,12 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 context.startService(svcIntent)
             } catch (_: Exception) {
+                showFullScreenReminderNotification(context, hour, minute, text, url)
             }
         }
     }
 
-    private fun showFullScreenReminderNotification(
+    fun showFullScreenReminderNotification(
         context: Context,
         hour: Int,
         minute: Int,
@@ -83,12 +92,13 @@ class ReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val displayText = com.jayvis.talk.core.VoiceRules.stripFlags(text)
         val timeLabel = "%02d:%02d".format(hour, minute)
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_sun_notif)
             .setContentTitle("Jayvis • $timeLabel")
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentText(displayText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(displayText))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
@@ -103,6 +113,11 @@ class ReminderReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        fun dismiss(context: Context) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_ID_REMINDER)
+        }
+
         const val ACTION_FIRE_REMINDER = "com.jayvis.talk.ACTION_FIRE_REMINDER"
         const val EXTRA_HOUR = "extra_hour"
         const val EXTRA_MINUTE = "extra_minute"

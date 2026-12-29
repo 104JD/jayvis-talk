@@ -54,6 +54,7 @@ class ReminderActivity : Activity() {
         bindFromIntent(intent)
 
         reminderOrb.setOnClickListener {
+            if (com.jayvis.talk.data.AssistantControl.isOff(this)) return@setOnClickListener
             val svc = Intent(this, JayvisVoiceService::class.java).apply {
                 action = JayvisVoiceService.ACTION_BARGE_IN
             }
@@ -72,6 +73,17 @@ class ReminderActivity : Activity() {
         }
 
         findViewById<Button>(R.id.reminderDoneBtn).setOnClickListener {
+            if (com.jayvis.talk.data.AssistantControl.isOff(this)) {
+                if (JayvisRuntimeBus.snapshot.serviceRunning) {
+                    try {
+                        startService(Intent(this, JayvisVoiceService::class.java).apply {
+                            action = JayvisVoiceService.ACTION_STOP_AND_STANDBY
+                        })
+                    } catch (_: Exception) {}
+                }
+                finish()
+                return@setOnClickListener
+            }
             val svc = Intent(this, JayvisVoiceService::class.java).apply {
                 action = JayvisVoiceService.ACTION_STOP_AND_STANDBY
             }
@@ -106,7 +118,7 @@ class ReminderActivity : Activity() {
         reminderUrl = intent?.getStringExtra(ReminderReceiver.EXTRA_URL)
 
         timeBadge.text = "%02d:%02d".format(hour, minute)
-        reminderMessage.text = text.ifBlank { "Your Jayvis reminder is here, Jaya." }
+        reminderMessage.text = com.jayvis.talk.core.VoiceRules.stripFlags(text).ifBlank { "Your Jayvis reminder is here, Jaya." }
         playUrlBtn.visibility = if (reminderUrl != null) View.VISIBLE else View.GONE
     }
 

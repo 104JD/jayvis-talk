@@ -56,7 +56,10 @@ object DirectAudioController {
         val testDone: ((TestResult) -> Unit)? = null,
         val testError: ((String) -> Unit)? = null
     ) {
-        val vad = AudioVad(wakeMode, silenceMs)
+        var vad = AudioVad(wakeMode, silenceMs)
+        fun resetVad() {
+            vad = AudioVad(wakeMode, silenceMs)
+        }
         val test = ByteArrayOutputStream()
         var testPeak = 0
         var testSum = 0.0
@@ -75,6 +78,9 @@ object DirectAudioController {
         @Volatile var probing = false
         var callback: AudioManager.AudioRecordingCallback? = null
         var lastSoundAt = 0L
+        var routeRevision = -1
+        var bluetoothMic = false
+        val effects = mutableListOf<android.media.audiofx.AudioEffect>()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -104,7 +110,40 @@ object DirectAudioController {
         }
     }
 
+    @Volatile private var blocked = false
+
+    fun block() {
+        checkMain()
+        blocked = true
+        cancelAndClose()
+    }
+
+    fun unblock() {
+        checkMain()
+        blocked = false
+    }
+
+    private fun cancelAndClose() {
+        testActive = false
+        listener?.ended = true
+        listener = null
+        shutdownEngine()
+        flat.reset()
+    }
+
+    /** Interrupt a blocking read so the same capture thread can reopen on the new route. */
+    fun audioRouteChanged() {
+        checkMain()
+        val e = engine ?: return
+        synchronized(lock) {
+            if (!e.closing && e.routeRevision != BluetoothAudio.revision && e.record != null) {
+                try { e.record?.stop() } catch (_: Exception) {}
+            }
+        }
+    }
+
     private fun attach(context: Context, l: Listener, testOnly: Boolean = false) {
+        if (blocked) return
         val previous = listener
         previous?.ended = true
         val now = SystemClock.elapsedRealtime()
@@ -272,12 +311,13 @@ object DirectAudioController {
                     continue
                 }
                 if (bluetooth) {
-                    val builtin = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-                    if (builtin != null) r.setPreferredDevice(builtin)
+                    val preferred = BluetoothAudio.inputDevice(am, e.bluetoothMic)
+                    if (preferred != null) r.setPreferredDevice(preferred)
                 }
+                attachEffects(e, r.audioSessionId)
                 synchronized(lock) {
                     if (e.closing) {
+                        releaseEffects(e)
                         r.release()
                         return false
                     }
@@ -290,16 +330,53 @@ object DirectAudioController {
                         return true
                     }
                 }
+                releaseEffects(e)
                 r.release()
             } catch (_: Exception) {
+                releaseEffects(e)
                 try { r?.release() } catch (_: Exception) {}
             }
         }
         return false
     }
 
+    private fun attachEffects(e: Engine, session: Int) {
+        releaseEffects(e)
+        val names = mutableListOf<String>()
+        fun add(name: String, create: () -> android.media.audiofx.AudioEffect?) {
+            try {
+                create()?.let { effect ->
+                    e.effects.add(effect)
+                    effect.enabled = true
+                    names.add(name)
+                }
+            } catch (_: Exception) {}
+        }
+        add("noise reduction") {
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) android.media.audiofx.NoiseSuppressor.create(session) else null
+        }
+        add("echo cancellation") {
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) android.media.audiofx.AcousticEchoCanceler.create(session) else null
+        }
+        add("gain control") {
+            if (android.media.audiofx.AutomaticGainControl.isAvailable()) android.media.audiofx.AutomaticGainControl.create(session) else null
+        }
+        activeEffects = names.joinToString(", ")
+    }
+
+    @Volatile var activeEffects = ""
+        private set
+
+    private fun releaseEffects(e: Engine) {
+        for (effect in e.effects) {
+            try { effect.release() } catch (_: Exception) {}
+        }
+        e.effects.clear()
+    }
+
     private fun release(e: Engine) {
         synchronized(lock) {
+            releaseEffects(e)
             val r = e.record
             e.record = null
             if (r != null) {
@@ -360,24 +437,46 @@ object DirectAudioController {
                 throw IllegalStateException("Microphone permission missing")
             }
             try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (_: Exception) {}
-            val bluetooth = bluetoothConnected(am)
             val saved = prefs.getInt("source", -1).takeIf { it in F.SOURCES }
             val savedRate = prefs.getInt("rate", 16000)
-            var order = F.order(saved)
+
+            fun chooseRoute() {
+                val waitUntil = SystemClock.elapsedRealtime() + 4000L
+                while (BluetoothAudio.connecting && !e.closing && SystemClock.elapsedRealtime() < waitUntil) {
+                    Thread.sleep(50)
+                }
+                e.routeRevision = BluetoothAudio.revision
+                e.bluetoothMic = BluetoothAudio.useBluetoothMic
+            }
+            fun initialOrder(): List<Int> =
+                if (e.bluetoothMic) listOf(F.VOICE_COMMUNICATION, F.MIC, F.VOICE_RECOGNITION)
+                else F.order(prefs.getInt("source", -1).takeIf { it in F.SOURCES })
+
+            chooseRoute()
+            var order = initialOrder()
             var index = -1
 
             fun nextSource(): Boolean {
                 release(e)
                 while (++index < order.size && !e.closing) {
                     val s = order[index]
-                    if (open(e, am, s, if (s == saved) savedRate else null, bluetooth)) return true
+                    val rate = if (e.bluetoothMic) 16000 else if (s == saved) savedRate else null
+                    if (open(e, am, s, rate, BluetoothAudio.bluetooth)) return true
                 }
                 return false
             }
 
             if (!nextSource()) {
                 if (e.closing) return
-                throw IllegalStateException("Could not open the phone microphone")
+                var recovered = false
+                if (e.bluetoothMic) {
+                    BluetoothAudio.fallbackToPhoneMic("Bluetooth mic unavailable")
+                    chooseRoute()
+                    order = initialOrder()
+                    index = -1
+                    recovered = nextSource()
+                }
+                if (!recovered) throw IllegalStateException("Could not open the phone microphone")
             }
 
             if (Build.VERSION.SDK_INT >= 29) {
@@ -390,7 +489,7 @@ object DirectAudioController {
                 am.registerAudioRecordingCallback(cb, main)
             }
 
-            var probing = !testOnly
+            var probing = !testOnly && !e.bluetoothMic
             e.probing = probing
             var probeStarted = SystemClock.elapsedRealtime()
             var probePeak = 0
@@ -404,10 +503,62 @@ object DirectAudioController {
             var windowPeak = 0
             var silentSince = SystemClock.elapsedRealtime()
             var active: Listener? = null
+            var bluetoothSilentSince = SystemClock.elapsedRealtime()
 
-            fun descriptor(): String = F.label(e.source, e.rate, windowPeak)
+            fun descriptor(): String {
+                val actual = if (Build.VERSION.SDK_INT >= 24) try { e.record?.routedDevice } catch (_: Exception) { null } else null
+                val route = if (actual != null) {
+                    if (BluetoothAudio.isBluetooth(actual.type)) "Bluetooth mic" else "phone mic"
+                } else if (e.bluetoothMic) "Bluetooth mic" else "phone mic"
+                return F.label(e.source, e.rate, windowPeak) + " • " + route
+            }
+
+            fun reopenRoute(): Boolean {
+                release(e)
+                AudioVad.resetNoiseFloor()
+                chooseRoute()
+                order = initialOrder()
+                index = -1
+                if (!nextSource()) {
+                    if (e.closing) return false
+                    if (e.bluetoothMic) {
+                        BluetoothAudio.fallbackToPhoneMic("Bluetooth mic unavailable")
+                        chooseRoute()
+                        order = initialOrder()
+                        index = -1
+                        if (nextSource()) {
+                            // Continue with the built-in microphone.
+                        } else throw IllegalStateException("Could not open the phone microphone")
+                    } else throw IllegalStateException("Could not open the phone microphone")
+                }
+                probing = !e.bluetoothMic && !testOnly
+                e.probing = probing
+                exhausted = false
+                resampler = AudioResampler(e.rate)
+                input = ShortArray(e.rate / 50)
+                convertedCount = 0
+                probeStarted = SystemClock.elapsedRealtime()
+                probePeak = 0
+                windowPeak = 0
+                silentSince = SystemClock.elapsedRealtime()
+                bluetoothSilentSince = silentSince
+                val l = listener
+                if (l != null && !l.ended) {
+                    l.announced = ""
+                    l.resetVad()
+                    if (l.testDone != null) {
+                        l.test.reset()
+                        l.testPeak = 0
+                        l.testSum = 0.0
+                        l.testSamples = 0
+                    }
+                }
+                main.post { if (engine === e) flat.reset() }
+                return true
+            }
 
             fun remember() {
+                if (e.bluetoothMic) return
                 if (prefs.getInt("source", -1) != e.source || prefs.getInt("rate", 0) != e.rate) {
                     prefs.edit().putInt("source", e.source).putInt("rate", e.rate).apply()
                 }
@@ -420,7 +571,7 @@ object DirectAudioController {
                     // All candidates failed to open or were silent. Keep one recorder open.
                     exhausted = true
                     probing = false
-                    order = F.order(saved)
+                    order = initialOrder()
                     // nextSource releases the existing recorder first.
                     index = -1
                     if (!nextSource()) throw IllegalStateException("Could not open the phone microphone")
@@ -436,6 +587,10 @@ object DirectAudioController {
             }
 
             while (!e.closing) {
+                if (e.routeRevision != BluetoothAudio.revision) {
+                    if (!reopenRoute()) break
+                    continue
+                }
                 val r = e.record ?: break
                 // Fill a 20 ms frame using blocking reads.
                 var filled = 0
@@ -456,7 +611,13 @@ object DirectAudioController {
                     filled += n
                 }
                 if (e.closing) break
+                if (e.routeRevision != BluetoothAudio.revision) continue
                 val now = SystemClock.elapsedRealtime()
+
+                if (readError != 0 && e.bluetoothMic) {
+                    BluetoothAudio.fallbackToPhoneMic("Bluetooth mic unavailable")
+                    continue
+                }
 
                 if (readError != 0) {
                     if (listener?.testDone != null) throw IllegalStateException("Microphone read failed (" + readError + ")")
@@ -489,6 +650,17 @@ object DirectAudioController {
                 if (l !== active) {
                     active = l
                     convertedCount = 0
+                    // Only measure silence during an active listening turn, not while Jayvis speaks.
+                    bluetoothSilentSince = now
+                }
+
+                if (e.bluetoothMic) {
+                    if (l == null || l.ended || peak >= F.MIN_PEAK) {
+                        bluetoothSilentSince = now
+                    } else if (now - bluetoothSilentSince >= 3000L) {
+                        BluetoothAudio.fallbackToPhoneMic("Bluetooth mic silent")
+                        continue
+                    }
                 }
 
                 if (l?.testDone != null) {
@@ -544,7 +716,7 @@ object DirectAudioController {
                         remember()
                         exhausted = false
                     }
-                } else if (!exhausted && l != null && now - silentSince >= 4000L) {
+                } else if (!e.bluetoothMic && !exhausted && l != null && now - silentSince >= 4000L) {
                     // The previously working source stopped delivering sound. Try the other sources once.
                     val current = e.source
                     order = listOf(current) + F.SOURCES.filter { it != current }
@@ -559,7 +731,7 @@ object DirectAudioController {
                 if (l == null || l.ended) continue
 
                 val desc = descriptor()
-                val sourceKey = F.name(e.source) + ":" + e.rate
+                val sourceKey = F.name(e.source) + ":" + e.rate + ":" + e.routeRevision
                 if (l.announced != sourceKey) {
                     l.announced = sourceKey
                     post(l) {
