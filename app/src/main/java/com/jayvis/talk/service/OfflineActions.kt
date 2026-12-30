@@ -136,6 +136,17 @@ class OfflineActions(
                     ExternalLauncher.Result.UNAVAILABLE -> say("I couldn't open " + command.name + ". Please check that it is installed.")
                 }
             }
+            is Command.Dial -> {
+                val uri = if (command.number.isEmpty()) android.net.Uri.parse("tel:")
+                    else android.net.Uri.fromParts("tel", command.number, null)
+                val intent = if (command.number.isEmpty()) android.content.Intent(android.content.Intent.ACTION_DIAL)
+                    else android.content.Intent(android.content.Intent.ACTION_DIAL, uri)
+                when (ExternalLauncher.launch(context, intent, "Dial number")) {
+                    ExternalLauncher.Result.OPENED -> say("Jaya, the dialer is open. Tap call when you are ready.", final = true)
+                    ExternalLauncher.Result.NOTIFICATION -> say("Tap the notification to open the dialer.", final = true)
+                    ExternalLauncher.Result.UNAVAILABLE -> say("I couldn't open the dialer.")
+                }
+            }
             is Command.Story -> {
                 val store = context.getSharedPreferences("jayvis_stories", Context.MODE_PRIVATE)
                 val stories = OfflineContent.stories

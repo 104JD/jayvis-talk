@@ -109,7 +109,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Offline assistant. English and Hindi speech recognition are included. No API key is needed, and your voice stays on this phone."
+                android:text="English and Hindi speech recognition are included. Jayvis uses Gemini Nano on supported phones and offline commands on other phones. No API key is needed."
                 android:textColor="@color/text_primary"
                 android:textSize="14sp" />
 

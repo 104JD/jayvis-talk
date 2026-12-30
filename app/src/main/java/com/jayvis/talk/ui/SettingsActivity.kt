@@ -63,6 +63,7 @@ class SettingsActivity : Activity() {
         }
 
         HelpUi.addButtons(this, langGroup.parent as android.widget.LinearLayout)
+        CloudSettingsUi.add(this, langGroup.parent as android.widget.LinearLayout)
 
         findViewById<Button>(R.id.saveSettingsBtn).setOnClickListener {
             prefs.languageMode = when (langGroup.checkedRadioButtonId) {

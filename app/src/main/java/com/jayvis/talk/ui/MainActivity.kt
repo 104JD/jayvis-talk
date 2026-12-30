@@ -55,7 +55,7 @@ class MainActivity : Activity() {
         ScreenInsets.apply(this)
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Offline voice assistant"
+        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Hands-free voice assistant"
 
         prefs = SecurePrefs(this)
 
@@ -140,8 +140,13 @@ class MainActivity : Activity() {
         bar.invalidate()
     }
 
+    private val aiModeListener: (com.jayvis.talk.core.AssistantMode) -> Unit = { mode ->
+        findViewById<TextView>(R.id.aiModeChip).text = mode.label
+    }
+
     override fun onStart() {
         super.onStart()
+        com.jayvis.talk.data.GeminiAssistant.addListener(this, aiModeListener)
         if (micTestUi == null) micTestUi = MicTestUi(this, R.id.micTrailText)
         micTestUi?.start()
         controlsUi?.start()
@@ -151,6 +156,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        com.jayvis.talk.data.GeminiAssistant.refresh(this, foreground = true)
         com.jayvis.talk.service.ExternalLauncher.resumed(this)
         updateGreeting()
         refreshPills()
@@ -190,6 +196,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        com.jayvis.talk.data.GeminiAssistant.removeListener(aiModeListener)
         micTestUi?.stop()
         controlsUi?.stop()
         JayvisRuntimeBus.removeLevelListener(levelListener)

@@ -90,6 +90,21 @@
     </LinearLayout>
 
     <!-- One-time Setup Banner (hidden once ready) -->
+    <TextView
+        android:id="@+id/aiModeChip"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/pill_pastel_soft"
+        android:paddingLeft="14dp"
+        android:paddingTop="5dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="5dp"
+        android:text="Offline commands"
+        android:textColor="@color/text_primary"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
     <LinearLayout
         android:id="@+id/setupBanner"
         android:layout_width="match_parent"

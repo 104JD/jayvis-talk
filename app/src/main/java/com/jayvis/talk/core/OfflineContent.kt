@@ -22,7 +22,7 @@ object OfflineContent {
         )
     )
 
-    const val HELP = """Jayvis works offline. No account or API key is needed. Say "Jayvis", wait for the reply, then say a command. You can also say the wake word and the command together, or tap the sun.
+    const val HELP = """Jayvis works without an account or API key. For free-form conversation it uses Gemini on supported phones, then optional cloud Gemini if you saved a key in Settings. Otherwise it uses offline commands. The chip on the main screen shows the current mode. Say "Jayvis", wait for the reply, then say a command. You can also say the wake word and the command together, or tap the sun.
 
 • Today's classes / आज की क्लास
 • Tomorrow's classes / कल की क्लास
@@ -33,6 +33,7 @@ object OfflineContent {
 • Remind me at five PM to drink water / मुझे पाँच बजे याद दिलाना पानी पीना
 • Remind me in ten minutes to take my medicine
 • Open YouTube / open WhatsApp / open Geo7
+• Dial one two three / एक दो तीन पर कॉल करो — opens the dialer.
 • Repeat / दोबारा
 • Story / कहानी सुनाओ — four Hindi bedtime stories, in turn.
 • Stop / बस — ends this conversation.

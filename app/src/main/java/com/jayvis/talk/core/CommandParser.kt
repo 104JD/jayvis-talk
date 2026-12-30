@@ -41,6 +41,7 @@ sealed class Command {
     data class Timer(val minutes: Int) : Command()
     data class Reminder(val time: TimeSpec?, val text: String, val delayMinutes: Int? = null) : Command()
     data class OpenApp(val name: String) : Command()
+    data class Dial(val number: String) : Command()
     data object Repeat : Command()
     data object Off : Command()
     data object End : Command()
@@ -51,6 +52,7 @@ sealed class Command {
 }
 
 object CommandParser {
+    const val DIAL_PROMPT = "Please say dial, followed by the phone number digit by digit."
     const val UNKNOWN = "Sorry ma'am, I can do classes, alarms, reminders, lectures and stories."
 
     private fun unicode(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
@@ -365,6 +367,9 @@ object CommandParser {
                 "कहानी","कहानी सुनाओ","एक कहानी","एक कहानी सुनाओ","सोने से पहले कहानी","स्टोरी","स्टोरी सुनाओ")) return Command.Story
         if (s in set("help","what can you do","मदद","तुम क्या कर सकते हो")) return Command.Help
 
+        if (s in set("open dialer","open the dialer","open phone dialer","open phone","dialer kholo","dialer"))
+            return Command.Dial("")
+
         val apps = mapOf(
             "youtube" to "YouTube","you tube" to "YouTube","यूट्यूब" to "YouTube",
             "whatsapp" to "WhatsApp","whats app" to "WhatsApp","what's app" to "WhatsApp",
@@ -377,10 +382,59 @@ object CommandParser {
         val appName = openPrefix.matchEntire(s)?.groupValues?.get(1) ?: openSuffix.matchEntire(s)?.groupValues?.get(1)
         if (appName != null) return apps[appName]?.let { Command.OpenApp(it) } ?: Command.Unknown
 
+        parseDial(s)?.let { return it }
         parseReminder(s)?.let { return it }
         parseTimer(s)?.let { return it }
         parseAlarm(s)?.let { return it }
         return Command.Unknown
+    }
+
+    private fun parseDial(s: String): Command? {
+        if (s in set("open dialer","open the dialer","open phone dialer","open phone","dialer kholo","dialer"))
+            return Command.Dial("")
+        if (s in set("dial","dial a number","dial number","make a call","phone karo","call karo",
+                "फ़ोन करो","फोन करो","कॉल करो","डायल करो")) return Command.Prompt(DIAL_PROMPT)
+
+        val english = Regex("""^(?:dial|call|phone)(?:\s+(?:the\s+)?(?:phone\s+)?number)?\s+(.+)$""").matchEntire(s)
+        val hindi = Regex("""^(.+?)\s+(?:(?:ko|par|pe|को|पर)\s+)?(?:(?:phone|call|dial)\s+(?:karo|kar do|lagao|laga do|milao|mila do)|(?:फ़ोन|फोन|कॉल|डायल)\s+(?:करो|कर दो|लगाओ|लगा दो|मिलाओ|मिला दो))$""").matchEntire(s)
+        val hindiPrefix = Regex("""^(?:डायल|डा़यल|नंबर मिलाओ|नंबर डायल करो|डायल करो|नंबर)\s+(.+)$""").matchEntire(s)
+        val body = english?.groupValues?.get(1) ?: hindi?.groupValues?.get(1) ?: hindiPrefix?.groupValues?.get(1)
+            ?: return null
+        val tokens = body.split(" ").filter { it.isNotBlank() }.toMutableList()
+        while (tokens.isNotEmpty() && tokens[0] in set("number","नंबर","to")) tokens.removeAt(0)
+        while (tokens.isNotEmpty() && tokens.last() in set("ko","को","पर")) tokens.removeAt(tokens.lastIndex)
+        if (tokens.isEmpty()) return null
+
+        val digits = mapOf(
+            "zero" to "0","o" to "0","oh" to "0","one" to "1","two" to "2","three" to "3",
+            "four" to "4","five" to "5","six" to "6","seven" to "7","eight" to "8","nine" to "9",
+            "shunya" to "0","shoonya" to "0","ek" to "1","do" to "2","teen" to "3",
+            "char" to "4","chaar" to "4","paanch" to "5","panch" to "5","chhe" to "6","chhah" to "6",
+            "saat" to "7","aath" to "8","nau" to "9",
+            "शून्य" to "0","जीरो" to "0","एक" to "1","दो" to "2","तीन" to "3","चार" to "4",
+            "पाँच" to "5","पांच" to "5","छह" to "6","छः" to "6","छे" to "6","सात" to "7","आठ" to "8","नौ" to "9"
+        ).mapKeys { clean(it.key) }
+        val out = StringBuilder()
+        var repeat = 1
+        for ((i,t) in tokens.withIndex()) {
+            if ((t == "plus" || t == "प्लस") && i == 0) {
+                out.append('+')
+                continue
+            }
+            if (t in set("double","डबल","triple","ट्रिपल")) {
+                if (repeat != 1) return null
+                repeat = if (t == "double" || t == "डबल") 2 else 3
+                continue
+            }
+            val digit = if (t.all { it in '0'..'9' }) t else digits[t] ?: return null
+            out.append(digit.repeat(repeat))
+            repeat = 1
+        }
+        if (repeat != 1) return null
+        val number = out.toString()
+        val count = number.removePrefix("+").length
+        if (count < 3 || count > 15) return Command.Prompt(DIAL_PROMPT)
+        return Command.Dial(number)
     }
 
     private fun duration(text: String): Int? {

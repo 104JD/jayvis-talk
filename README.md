@@ -1,10 +1,15 @@
 # Jayvis Talk
 
-A hands-free, fully offline Android voice assistant with fixed voice commands in English and Hindi. It needs no account or API key.
+A hands-free Android voice assistant for English, Hindi and Hinglish. Free-form conversation uses Gemini first. Fixed commands always run locally, and the app continues to work offline when Gemini is unavailable.
 
-## Version 1.3.0
-- Gemini and all cloud AI features have been removed. The app does not request internet permission.
-- Vosk recognizes speech from the existing direct AudioRecord stream using restricted command grammars. Both small models, Indian English (vosk-model-small-en-in-0.4) and Hindi (vosk-model-small-hi-0.22), are included and unpacked on first use.
+## Version 1.4.0
+- On supported phones, Gemini Nano runs on the device through Android AICore using ML Kit GenAI Prompt API 1.0.0. No API key is needed. If a supported model is missing, the app starts downloading it in the background.
+- Optional cloud Gemini is used only after you save your own API key in Settings. You can remove the key there. Cloud and on-device requests time out after 8 seconds. Any failure silently falls back to the offline commands.
+- Fixed commands, including alarms, timers, dialing, opening apps, classes and turning Jayvis off, always use the offline handler.
+- The chip on the main screen shows **Gemini on-device**, **Gemini cloud** or **Offline commands**. It indicates which mode will answer free-form conversation.
+- Gemini Nano requires Android 8 or later and a [supported device](https://developers.google.com/ml-kit/genai), mainly recent Pixel, Samsung Galaxy S and Z, and selected other models. Android may block on-device Gemini while Jayvis is in the background.
+- Vosk recognizes speech on the phone from the direct AudioRecord stream. Fixed commands use restricted grammars; free-form conversation uses broader on-device recognition when Gemini is available.
+- Cloud Gemini receives the text of free-form conversation only when you have saved a key and on-device Gemini is unavailable.
 - On-device voice matching, noise suppression and Bluetooth audio routing are retained.
 - The off switch, Test mic, calendar reminders and Play lecture button remain available.
 
@@ -21,6 +26,7 @@ Jayvis works offline. No account or API key is needed. Say "Jayvis", wait for th
 • Remind me at five PM to drink water / मुझे पाँच बजे याद दिलाना पानी पीना
 • Remind me in ten minutes to take my medicine
 • Open YouTube / open WhatsApp / open Geo7
+• Dial one two three / एक दो तीन पर कॉल करो — opens the phone dialer; tap call to place the call.
 • Repeat / दोबारा
 • Story / कहानी सुनाओ — four Hindi bedtime stories, in turn.
 • Stop / बस — ends this conversation.
@@ -54,6 +60,7 @@ If Jayvis is turned off, it does not listen or speak. A silent notification appe
 ## Licenses
 - Vosk and both speech models: Apache 2.0. See app/src/main/assets/vosk-license.txt.
 - XZ for Java, used to unpack the speech models: 0BSD.
+- ML Kit GenAI: ML Kit Terms of Service and ML Kit GenAI API Additional Terms of Service.
 - Speaker model: see app/src/main/assets/speaker-license.txt.
 
 ## Build

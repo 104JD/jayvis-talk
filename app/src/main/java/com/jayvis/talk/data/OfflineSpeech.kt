@@ -65,7 +65,7 @@ object OfflineSpeech {
         }
     }
 
-    private fun decode(model: Model, pcm: ByteArray, grammar: String, cancelled: () -> Boolean): CandidateData {
+    private fun decode(model: Model, pcm: ByteArray, grammar: String?, cancelled: () -> Boolean): CandidateData {
         val parts = mutableListOf<String>()
         var confidenceSum = 0.0
         var confidenceCount = 0
@@ -82,7 +82,7 @@ object OfflineSpeech {
                 }
             }
         }
-        Recognizer(model, 16000f, grammar).use { recognizer ->
+        (if (grammar == null) Recognizer(model, 16000f) else Recognizer(model, 16000f, grammar)).use { recognizer ->
             recognizer.setWords(true)
             var offset = 0
             while (offset < pcm.size) {
@@ -179,6 +179,60 @@ object OfflineSpeech {
             }
         }
     }
+
+    /** Separate small grammar so any sequence of spoken digits can be used to dial. */
+    @Synchronized
+    fun recognizeDial(context: Context, wav: ByteArray, preferredLanguage: String, cancelled: () -> Boolean): Candidate? {
+        val app = context.applicationContext
+        val pcm = WavAudio.pcm(WavAudio.normalizeWav(wav)) + ByteArray(16000)
+        val order = if (preferredLanguage == "hi-IN") listOf("hi", "en") else listOf("en", "hi")
+        for (language in order) {
+            try {
+                val g = if (language == "hi") DIAL_HI else DIAL_EN
+                val r = decode(model(app, language), pcm, g, cancelled)
+                val c = CommandParser.parse(r.text)
+                if (r.confidence >= 0.80 && (c is Command.Dial || (c is Command.Prompt && c.message == CommandParser.DIAL_PROMPT))) {
+                    return Candidate(r.text, r.confidence, language)
+                }
+            } catch (e: InterruptedException) { throw e }
+            catch (_: Throwable) { if (cancelled()) throw InterruptedException() }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun transcribeFree(context: Context, wav: ByteArray, preferredLanguage: String, requireWake: Boolean, cancelled: () -> Boolean): Candidate? {
+        val app = context.applicationContext
+        val pcm = WavAudio.pcm(WavAudio.normalizeWav(wav)) + ByteArray(16000)
+        val order = if (preferredLanguage == "hi-IN") listOf("hi", "en") else listOf("en", "hi")
+        val found = mutableListOf<Candidate>()
+        for (language in order) {
+            try {
+                val r = decode(model(app, language), pcm, null, cancelled)
+                val text = r.text.trim()
+                if (text.isNotEmpty() && r.confidence >= 0.35 &&
+                    (!requireWake || CommandParser.wake(text).matched)) {
+                    val c = Candidate(text, r.confidence, language)
+                    found.add(c)
+                    if (c.confidence >= 0.75) break
+                }
+            } catch (e: InterruptedException) { throw e }
+            catch (_: Throwable) { if (cancelled()) throw InterruptedException() }
+        }
+        return found.maxByOrNull { it.confidence }
+    }
+
+    private fun json(words: List<String>): String = org.json.JSONArray(words).toString()
+    private val DIAL_EN = json(listOf(
+        "dial","call","number","phone","the","please","jarvis","jay vis",
+        "zero","one","two","three","four","five","six","seven","eight","nine",
+        "double","triple","plus","[unk]"
+    ))
+    private val DIAL_HI = json(listOf(
+        "डायल","कॉल","नंबर","को","करो","फ़ोन","फोन","लगाओ","मिलाओ","पर","जार्विस",
+        "शून्य","एक","दो","तीन","चार","पाँच","छह","सात","आठ","नौ",
+        "डबल","ट्रिपल","[unk]"
+    ))
 
     @Synchronized
     fun release() {

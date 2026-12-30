@@ -100,6 +100,7 @@ class JayvisVoiceService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = SecurePrefs(this)
+        com.jayvis.talk.data.GeminiAssistant.refresh(applicationContext)
         BeepSilencer.restore(this)
         tts = AlarmTtsManager(this)
         stateMachine = ConversationStateMachine(
@@ -543,6 +544,7 @@ class JayvisVoiceService : Service() {
     }
 
     private fun powerOff(save: Boolean = true) {
+        com.jayvis.talk.data.GeminiAssistant.clearHistory()
         if (save) com.jayvis.talk.data.AssistantControl.setOff(this, true)
         stateMachine.takeConsentReminder()
         reminderQueue.clear()
@@ -924,7 +926,55 @@ class JayvisVoiceService : Service() {
                 } catch (e: Throwable) {
                     error = e.message ?: e.javaClass.simpleName
                 }
+                var aiAttempted = false
+                var aiReply: com.jayvis.talk.core.AiReply? = null
+                var aiText = ""
+                var freeText = ""
+                val initial = result
+                if (initial != null && mode != com.jayvis.talk.data.OfflineSpeech.Mode.CONSENT) {
+                    val cancelled = { halted || destroyed || generation != sessionGeneration || requestId != voiceRequestId }
+                    try {
+                        val extra = prepareAdditionalSpeech(wav, initial, isWakeMode, language, cancelled)
+                        if (extra.dial != null) result = extra.dial
+                        if (extra.free.isNotBlank()) {
+                            freeText = extra.free
+                            aiText = extra.free
+                            aiAttempted = true
+                            mainHandler.post {
+                                if (!cancelled()) {
+                                    cancelRequestWatchdog()
+                                    val silentFallback = Runnable {
+                                        requestWatchdog = null
+                                        if (cancelled()) return@Runnable
+                                        voiceRequestId++
+                                        aiHandle?.cancel()
+                                        aiHandle = null
+                                        offlineActions.execute(
+                                            com.jayvis.talk.core.Command.Unknown, lastCommandReply
+                                        ) { !halted && !destroyed && !isPoweredOff() }
+                                    }
+                                    requestWatchdog = silentFallback
+                                    mainHandler.postDelayed(silentFallback, 17_000L)
+                                }
+                            }
+                            aiReply = com.jayvis.talk.data.GeminiAssistant.generate(
+                                applicationContext, aiText, cancelled
+                            ) { handle ->
+                                aiHandle = handle
+                                if (cancelled()) handle.cancel()
+                            }
+                        }
+                    } catch (_: InterruptedException) {
+                        return@execute
+                    } catch (_: Throwable) {
+                        // Keep the original offline result.
+                    }
+                    if (cancelled()) return@execute
+                }
                 val recognized = result
+                val attemptedAi = aiAttempted
+                val answer = aiReply
+                val transcribed = freeText
                 val failure = error
                 mainHandler.post {
                     if (halted || destroyed || isPoweredOff() ||
@@ -944,6 +994,13 @@ class JayvisVoiceService : Service() {
                         if (consentDeadlineAt > 0L && SystemClock.elapsedRealtime() >= consentDeadlineAt) {
                             consentToNotification()
                         } else handleConsentText(recognized.text, reminder)
+                    } else if (answer != null || (attemptedAi && transcribed.isNotBlank())) {
+                        stopRecognizerNow()
+                        JayvisRuntimeBus.update { it.copy(lastUserText = transcribed) }
+                        val reply = answer?.text ?: com.jayvis.talk.core.CommandParser.UNKNOWN
+                        if (answer != null) lastCommandReply = reply
+                        acquireWakeLock(120_000L)
+                        applyTransition(stateMachine.onLlmReply(reply))
                     } else handleOfflineText(recognized.text, isWakeMode)
                 }
             }
@@ -953,6 +1010,71 @@ class JayvisVoiceService : Service() {
             else if (isWakeMode) resumeWakeAfterCheck()
             else failToIdle("Offline speech recognition is unavailable. Please try again.")
         }
+    }
+
+    private data class AdditionalSpeech(
+        val dial: com.jayvis.talk.data.OfflineSpeech.Candidate? = null,
+        val free: String = ""
+    )
+
+    private fun prepareAdditionalSpeech(
+        wav: ByteArray,
+        initial: com.jayvis.talk.data.OfflineSpeech.Candidate,
+        isWakeMode: Boolean,
+        language: String,
+        cancelled: () -> Boolean
+    ): AdditionalSpeech {
+        val parser = com.jayvis.talk.core.CommandParser
+        val speech = com.jayvis.talk.data.OfflineSpeech
+        val text = initial.text
+        if (com.jayvis.talk.core.VoiceRules.isOffCommand(text)) return AdditionalSpeech()
+        if (parser.parse(text) !is com.jayvis.talk.core.Command.Unknown) return AdditionalSpeech()
+
+        val wake = parser.wake(text)
+        // Without the wake word, background speech is never transcribed further or sent to Gemini.
+        if (isWakeMode && !wake.matched) return AdditionalSpeech()
+
+        val wakeOnly = isWakeMode && wake.matched && wake.trailingQuery.isBlank()
+        val short = wav.size < 44 + 48_000
+        if (wakeOnly && short) return AdditionalSpeech()
+
+        val preferred = initialLanguage(initial, language)
+        val dial = speech.recognizeDial(applicationContext, wav, preferred, cancelled)
+        if (!com.jayvis.talk.data.GeminiAssistant.available(applicationContext)) {
+            return AdditionalSpeech(dial = prefixWake(dial, isWakeMode))
+        }
+
+        val free = speech.transcribeFree(applicationContext, wav, preferred, requireWake = false, cancelled = cancelled)
+        if (free == null) return AdditionalSpeech(dial = prefixWake(dial, isWakeMode))
+        val query = com.jayvis.talk.core.HybridRouter.stripWake(free.text)
+        if (query.isBlank()) return AdditionalSpeech(dial = prefixWake(dial, isWakeMode))
+
+        if (dial != null) {
+            return AdditionalSpeech(dial = prefixWake(dial, isWakeMode))
+        }
+
+        // Don't turn a single wake word into a question because of a short transcription error.
+        if (wakeOnly && (query.trim().split(" ").filter { it.isNotBlank() }.size < 3 || free.confidence < 0.55)) return AdditionalSpeech()
+
+        val command = parser.parse(query)
+        if (command !is com.jayvis.talk.core.Command.Unknown) {
+            return AdditionalSpeech(dial = prefixWake(free, isWakeMode))
+        }
+        return AdditionalSpeech(free = query)
+    }
+
+    private fun prefixWake(
+        candidate: com.jayvis.talk.data.OfflineSpeech.Candidate?,
+        isWakeMode: Boolean
+    ): com.jayvis.talk.data.OfflineSpeech.Candidate? {
+        if (candidate == null || !isWakeMode) return candidate
+        val query = com.jayvis.talk.core.HybridRouter.stripWake(candidate.text)
+        return candidate.copy(text = "jarvis " + query)
+    }
+
+    private fun initialLanguage(initial: com.jayvis.talk.data.OfflineSpeech.Candidate, preferred: String): String {
+        if (preferred == "en-IN" || preferred == "hi-IN") return preferred
+        return if (initial.language == "hi" && initial.text.isNotBlank() && initial.confidence >= 0.6) "hi-IN" else "auto"
     }
 
     private fun verifyAndForward(wav: ByteArray, isWakeMode: Boolean) {
@@ -1221,7 +1343,11 @@ class JayvisVoiceService : Service() {
         destroyRecognizer()
     }
 
+    @Volatile private var aiHandle: com.jayvis.talk.core.BoundedCall.Handle? = null
+
     private fun destroyRecognizer() {
+        aiHandle?.cancel()
+        aiHandle = null
         cancelRequestWatchdog()
         sessionGeneration++ // invalidate callbacks from the old session
         cancelWatchdog()
