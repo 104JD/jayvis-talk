@@ -47,7 +47,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             textSize = 18f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
-            contentDescription = "Jayvis on or off"
+            contentDescription = "MyJayvis on or off"
         }
         voice.apply {
             isAllCaps = false
@@ -63,7 +63,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
         ).apply { topMargin = dp(6) })
 
-        root.addView(HelpUi.button(activity, "What Jayvis can do") { HelpUi.show(activity) }, 3,
+        root.addView(HelpUi.button(activity, "What MyJayvis can do") { HelpUi.show(activity) }, 3,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply {
                 topMargin = dp(6)
             })
@@ -87,6 +87,10 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
 
     private fun turnOff() {
         AssistantControl.setOff(activity, true)
+        if (JayvisVoiceService.powerOffCurrent()) {
+            render()
+            return
+        }
         val running = JayvisRuntimeBus.snapshot.serviceRunning
         if (running) {
             try {
@@ -100,7 +104,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             activity.stopService(Intent(activity, JayvisVoiceService::class.java))
         }
         JayvisRuntimeBus.update {
-            it.copy(state = AssistantState.IDLE, statusText = "Jayvis is off • Microphone is off")
+            it.copy(state = AssistantState.IDLE, statusText = "MyJayvis is off • Microphone is off")
         }
         render()
     }
@@ -116,13 +120,13 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
         try {
             ContextCompat.startForegroundService(activity, intent)
         } catch (_: Exception) {
-            Toast.makeText(activity, "Could not start Jayvis", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, "Could not start MyJayvis", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun render() {
         val off = AssistantControl.isOff(activity)
-        power.text = if (off) "Jayvis is OFF  •  Tap to turn ON" else "Jayvis is ON  •  Tap to turn OFF"
+        power.text = if (off) "MyJayvis is OFF  •  Tap to turn ON" else "MyJayvis is ON  •  Tap to turn OFF"
         power.background = background(
             ContextCompat.getColor(activity, if (off) R.color.pastel_coral else R.color.pastel_mint)
         )
@@ -148,7 +152,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             setPadding(0, dp(6), 0, dp(6))
         }
         content.addView(label(
-            "Read three short sentences aloud, one at a time, after Jayvis asks. Your voice profile stays on this phone.",
+            "Read three short sentences aloud, one at a time, after MyJayvis asks. Your voice profile stays on this phone.",
         ))
         val status = label("", 18f)
         content.addView(status)
@@ -172,7 +176,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
         }
         content.addView(slider)
         content.addView(label(
-            "Move left if Jayvis ignores you. Move right if it responds to other people. Voice recognition is not a security lock and may be less accurate in a noisy car.",
+            "Move left if MyJayvis ignores you. Move right if it responds to other people. Voice recognition is not a security lock and may be less accurate in a noisy car.",
             13f
         ))
         val delete = Button(activity).apply {
@@ -186,7 +190,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             val enrolled = SpeakerVerifier.enrolled(activity)
             val snap = JayvisRuntimeBus.snapshot
             status.text = snap.enrollment.ifBlank {
-                if (enrolled) "Your voice is saved on this phone." else "Jayvis has not learned your voice yet."
+                if (enrolled) "Your voice is saved on this phone." else "MyJayvis has not learned your voice yet."
             }
             status.visibility = android.view.View.VISIBLE
             learn.text = when {
@@ -228,7 +232,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
             } else if (!micAllowed()) {
                 requestPermission()
             } else if (AssistantControl.isOff(activity)) {
-                Toast.makeText(activity, "Turn Jayvis on first to learn your voice", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Turn MyJayvis on first to learn your voice", Toast.LENGTH_LONG).show()
             } else {
                 send(JayvisVoiceService.ACTION_ENROLL)
             }
@@ -236,7 +240,7 @@ class AssistantControlsUi(private val activity: Activity, private val requestPer
         delete.setOnClickListener {
             AlertDialog.Builder(activity)
                 .setTitle("Delete voice profile?")
-                .setMessage("Jayvis will respond to all voices until you teach it your voice again.")
+                .setMessage("MyJayvis will respond to all voices until you teach it your voice again.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete") { _, _ ->
                     if (JayvisRuntimeBus.snapshot.enrolling) {

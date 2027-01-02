@@ -64,7 +64,7 @@ class Version120Test {
     @Test fun userInitiatedWakeDoesNotAskForPermission() {
         val sm = ConversationStateMachine()
         sm.returnToStandby()
-        assertEquals("Yes Jaya, I am listening.", spoken(sm.onWakeSpeechHeard("Jayvis")))
+        assertEquals("Yes ma'am?", spoken(sm.onWakeSpeechHeard("Jayvis")))
     }
 
     @Test fun dismissingUnansweredReminderReturnsToStandby() {

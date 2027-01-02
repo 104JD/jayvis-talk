@@ -22,7 +22,7 @@ object OfflineContent {
         )
     )
 
-    const val HELP = """Jayvis works without an account or API key. For free-form conversation it uses Gemini on supported phones, then optional cloud Gemini if you saved a key in Settings. Otherwise it uses offline commands. The chip on the main screen shows the current mode. Say "Jayvis", wait for the reply, then say a command. You can also say the wake word and the command together, or tap the sun.
+    const val HELP = """MyJayvis works without an account or API key. For free-form conversation it uses Gemini on supported phones, then optional cloud Gemini if you saved a key in Settings. Otherwise it uses offline commands. The chip on the main screen shows the current mode. Say "MyJayvis", wait for the reply, then say a command. You can also say the wake word and the command together, or tap the sun.
 
 • Today's classes / आज की क्लास
 • Tomorrow's classes / कल की क्लास
@@ -37,15 +37,15 @@ object OfflineContent {
 • Repeat / दोबारा
 • Story / कहानी सुनाओ — four Hindi bedtime stories, in turn.
 • Stop / बस — ends this conversation.
-• Jayvis off / बंद करो — turns Jayvis off.
+• MyJayvis off / बंद करो — turns MyJayvis off.
 
-Say AM or PM, or morning or evening, to choose the exact time. Without either, Jayvis uses the next matching time. Tomorrow's reminders can start with "remind me tomorrow at…".
+Say AM or PM, or morning or evening, to choose the exact time. Without either, MyJayvis uses the next matching time. Tomorrow's reminders can start with "remind me tomorrow at…".
 
-Before every reminder or class announcement, Jayvis asks, "Ma'am, can I talk to you?" Say yes, haan, ok or हाँ to hear it. Say no or बाद में to skip it. If you don't answer within 15 seconds, Jayvis stops silently.
+Before every reminder or class announcement, MyJayvis asks, "Ma'am, can I talk to you?" Say yes, haan, ok or हाँ to hear it. Say no or बाद में to skip it. If you don't answer within 15 seconds, MyJayvis stops silently.
 
 Class information comes from [jayvis-day] calendar events saved on your phone. Spoken replies need an installed offline Android voice. Install English and Hindi voices in your phone's text-to-speech settings.
 
 Offline recognition understands a fixed set of commands. Mixed English and Hindi in one sentence may not be recognized; try the full Hindi or full English version. Custom reminders use common words such as drink water, take medicine, study, and call home.
 
-To let Jayvis open lectures, apps, alarms and timers while another app is on screen, allow "Open apps and lectures in background" in Settings. Opening YouTube and online lectures still needs internet."""
+To let MyJayvis open lectures, apps, alarms and timers while another app is on screen, allow "Open apps and lectures in background" in Settings. Opening YouTube and online lectures still needs internet."""
 }

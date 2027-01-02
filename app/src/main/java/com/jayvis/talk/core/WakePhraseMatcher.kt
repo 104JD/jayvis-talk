@@ -7,7 +7,7 @@ data class WakeMatch(
 
 object WakePhraseMatcher {
     private val WAKE_REGEX = Regex(
-        """(?i)(?:^|\b)(?:hey\s+|ok\s+|okay\s+|hi\s+|hello\s+|सुनो\s+|अरे\s+)?(?:jayvis|jarvis|javis|javes|jayvish|jevis|jeyvis|जेविस|जयविस|जार्विस|जाविस)(?:\b|[\s,!?.:;-]|$)"""
+        """(?i)(?:^|\b)(?:(?:hey|ok|okay|hi|hello|get\s+up|wake\s+up|सुनो|अरे|हे|गेट\s+अप)\s+)*(?:my\s*jayvis|my\s+jarvis|my\s+jay\s+vis|jervis|javish|jay\s+vis|माय\s+जार्विस|माई\s+जार्विस|माइ\s+जार्विस|jayvis|jarvis|javis|javes|jayvish|jevis|jeyvis|जेविस|जयविस|जार्विस|जाविस)(?:\b|[\s,!?.:;-]|$)"""
     )
 
     private val PLAY_INTENT_REGEX = Regex(

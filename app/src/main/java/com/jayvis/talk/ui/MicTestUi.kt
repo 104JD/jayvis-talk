@@ -59,7 +59,7 @@ class MicTestUi(private val activity: Activity, anchorId: Int) {
             if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(activity, "Allow microphone permission first", Toast.LENGTH_SHORT).show()
             } else if (com.jayvis.talk.data.AssistantControl.isOff(activity)) {
-                Toast.makeText(activity, "Turn Jayvis on to test the microphone", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Turn MyJayvis on to test the microphone", Toast.LENGTH_SHORT).show()
             } else {
                 val intent = Intent(activity, JayvisVoiceService::class.java).apply {
                     action = JayvisVoiceService.ACTION_TEST_MIC

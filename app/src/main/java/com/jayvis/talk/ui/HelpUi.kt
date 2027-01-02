@@ -40,7 +40,7 @@ object HelpUi {
             addView(text)
         }
         AlertDialog.Builder(activity)
-            .setTitle("What Jayvis can do")
+            .setTitle("What MyJayvis can do")
             .setView(scroll)
             .setPositiveButton("Done", null)
             .show()
@@ -56,7 +56,10 @@ object HelpUi {
 
     fun addButtons(activity: Activity, parent: LinearLayout) {
         val buttons = listOf(
-            button(activity, "What Jayvis can do") { show(activity) },
+            button(activity, "Hands-free setup checklist") {
+                activity.startActivity(Intent(activity, SetupActivity::class.java))
+            },
+            button(activity, "What MyJayvis can do") { show(activity) },
             button(activity, "Allow opening apps and lectures in background") {
                 open(activity, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + activity.packageName)))

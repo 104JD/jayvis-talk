@@ -122,14 +122,12 @@ object BluetoothAudio {
     }
 
     private val poll = object : Runnable {
-        private var ticks = 0
         override fun run() {
             synchronized(this@BluetoothAudio) {
                 if (!active) return
-                if (connecting) checkConnection()
-                if (++ticks % 4 == 0) refresh()
+                if (connecting) checkConnection() else refresh()
             }
-            main.postDelayed(this, 500L)
+            main.postDelayed(this, if (connecting) 500L else 5000L)
         }
     }
 
@@ -171,6 +169,27 @@ object BluetoothAudio {
             val existingStillPresent = deviceKey.isNotEmpty() &&
                 (btOut + inputs.filter { isBluetooth(it.type) } + comm).any { name(it) == deviceKey }
             if (bluetooth && existingStillPresent) {
+                // Restore the route if Android or another app changed it during the session.
+                if (useBluetoothMic && routeOwned && !connecting && duplex != null) {
+                    val lost = if (Build.VERSION.SDK_INT >= 31) {
+                        val current = manager.communicationDevice
+                        current == null || !isDuplex(current.type)
+                    } else false
+                    if (lost && manager.mode != AudioManager.MODE_IN_CALL && manager.mode != AudioManager.MODE_RINGTONE) {
+                        clearRoute()
+                        connectDuplex(duplex)
+                        notifyChanged(true)
+                        return
+                    }
+                }
+                if (fallback && !routeOwned && !connecting && retryAfterCall &&
+                    manager.mode == AudioManager.MODE_NORMAL && duplex != null) {
+                    retryAfterCall = false
+                    fallback = false
+                    connectDuplex(duplex)
+                    notifyChanged(true)
+                    return
+                }
                 if (!useBluetoothMic && !fallback && duplex != null && name(duplex) == deviceKey) {
                     connectDuplex(duplex)
                     notifyChanged(true)
@@ -197,6 +216,7 @@ object BluetoothAudio {
         try {
             val mode = manager.mode
             if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
+                retryAfterCall = true
                 fallback = true
                 updateDescription()
                 return
@@ -221,6 +241,8 @@ object BluetoothAudio {
             communicationOutput = true
             connecting = true
             updateDescription()
+            main.removeCallbacks(poll)
+            main.postDelayed(poll, 500L)
         } catch (_: Exception) {
             clearRoute()
             fallback = true
@@ -273,6 +295,7 @@ object BluetoothAudio {
     }
 
     private var fallbackReason = ""
+    private var retryAfterCall = false
 
     private fun clearRoute() {
         val manager = am
@@ -327,6 +350,17 @@ object BluetoothAudio {
         } else {
             inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
         }
+    } catch (_: Exception) { null }
+
+    fun phoneSpeaker(): AudioDeviceInfo? = try {
+        val all = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList().orEmpty()
+        // Preserve wired or USB headphones if those are connected.
+        val wired = all.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        if (wired) null else all.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
     } catch (_: Exception) { null }
 
     fun outputDevice(): AudioDeviceInfo? {

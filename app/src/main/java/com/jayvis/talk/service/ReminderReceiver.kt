@@ -71,10 +71,10 @@ class ReminderReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_REMINDER,
-                "Jayvis Spoken Reminders",
+                "MyJayvis Spoken Reminders",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Full-screen bright spoken reminders from Jayvis Talk"
+                description = "Full-screen bright spoken reminders from MyJayvis"
                 setSound(null, null)
                 enableVibration(false)
             }
@@ -99,7 +99,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val timeLabel = "%02d:%02d".format(hour, minute)
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_sun_notif)
-            .setContentTitle("Jayvis • $timeLabel")
+            .setContentTitle("MyJayvis • $timeLabel")
             .setContentText(displayText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(displayText))
             .setPriority(NotificationCompat.PRIORITY_MAX)

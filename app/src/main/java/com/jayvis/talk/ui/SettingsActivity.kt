@@ -24,6 +24,11 @@ import com.jayvis.talk.service.JayvisVoiceService
 import com.jayvis.talk.service.ReminderScheduler
 
 class SettingsActivity : Activity() {
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        SpeechInterruptUi.volumeKey(event)
+        return super.dispatchKeyEvent(event)
+    }
     private lateinit var prefs: SecurePrefs
 
     private lateinit var langGroup: RadioGroup

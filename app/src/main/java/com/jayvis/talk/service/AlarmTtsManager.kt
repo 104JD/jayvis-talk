@@ -21,6 +21,10 @@ class AlarmTtsManager(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var isReady = false
     private var savedAlarmVolume: Int? = null
+    private var volumeRestoredAt = 0L
+
+    fun restoringVolume(): Boolean =
+        volumeRestoredAt != 0L && android.os.SystemClock.elapsedRealtime() - volumeRestoredAt < 1000L
     private var focusRequest: AudioFocusRequest? = null
 
     private var pendingChunks: MutableList<String> = mutableListOf()
@@ -85,6 +89,21 @@ class AlarmTtsManager(private val context: Context) {
         onComplete: () -> Unit
     ) {
         lastVoiceMissing = false
+        when (com.jayvis.talk.core.SpeechPolicy.decide(text, com.jayvis.talk.data.AssistantControl.isOff(context))) {
+            com.jayvis.talk.core.SpeechDecision.OFF -> {
+                stop()
+                return
+            }
+            com.jayvis.talk.core.SpeechDecision.SILENT_NETWORK_ERROR -> {
+                stop()
+                JayvisRuntimeBus.update { it.copy(lastError = "") }
+                mainHandler.post {
+                    if (!com.jayvis.talk.data.AssistantControl.isOff(context)) onComplete()
+                }
+                return
+            }
+            com.jayvis.talk.core.SpeechDecision.SPEAK -> Unit
+        }
         val chunks = TextChunker.splitIntoChunks(text)
         if (chunks.isEmpty()) {
             mainHandler.post(onComplete)
@@ -115,16 +134,17 @@ class AlarmTtsManager(private val context: Context) {
         }
 
         if (!isReady) {
-            pendingSpeakRequest = {
+            val pending = {
                 speak(text, preferredLanguage, boostAlarmVolume, onComplete)
             }
+            pendingSpeakRequest = pending
             if (tts == null) initEngine()
             // Safety fallback if TTS takes too long to bind
             mainHandler.postDelayed({
-                if (!isReady && pendingSpeakRequest != null) {
-                    val req = pendingSpeakRequest
+                if (pendingSpeakRequest === pending) {
                     pendingSpeakRequest = null
-                    if (isReady) req?.invoke() else onComplete()
+                    if (isReady) pending()
+                    else if (!com.jayvis.talk.data.AssistantControl.isOff(context)) onComplete()
                 }
             }, 4000L)
             return
@@ -206,15 +226,62 @@ class AlarmTtsManager(private val context: Context) {
         }
     }
 
+    private var currentChunk: String? = null
+    private var currentId: String = ""
+    private var sequence = 0
+    private var synthesizing = false
+    private var player: android.media.MediaPlayer? = null
+    private var playerReady = false
+    private var speechFile: java.io.File? = null
+    private var synthesized = false
+    private var rerouteWait: Runnable? = null
+
+    fun isSpeaking(): Boolean =
+        waitingForRoute != null || pendingSpeakRequest != null || onCompleteCallback != null
+
     private fun speakNextChunk() {
+        clearChunkOutput()
         val engine = tts
         if (engine == null || pendingChunks.isEmpty()) {
             finishBatch()
             return
         }
-        val chunk = pendingChunks.removeAt(0)
-        val uttId = "$currentUtteranceBatchId-${pendingChunks.size}"
+        playChunk(pendingChunks.removeAt(0))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun playChunk(chunk: String, allowSynthesis: Boolean = true) {
+        val engine = tts
+        if (engine == null) {
+            finishBatch()
+            return
+        }
+        if (com.jayvis.talk.data.AssistantControl.isOff(context)) {
+            stop()
+            return
+        }
+        currentChunk = chunk
+        currentId = currentUtteranceBatchId + "-" + (++sequence)
+        val uttId = currentId
+        BluetoothAudio.refresh()
         engine.setAudioAttributes(currentAttributes())
+        if (BluetoothAudio.bluetooth && allowSynthesis) {
+            val file = java.io.File(context.cacheDir, "speech-" + UUID.randomUUID() + ".wav")
+            speechFile = file
+            synthesizing = true
+            synthesized = false
+            val result = try {
+                engine.synthesizeToFile(chunk, Bundle(), file, uttId)
+            } catch (_: Exception) {
+                TextToSpeech.ERROR
+            }
+            if (result == TextToSpeech.ERROR) {
+                clearChunkOutput()
+                playChunk(chunk, allowSynthesis = false)
+            }
+            return
+        }
+
         val stream = when {
             BluetoothAudio.bluetooth && BluetoothAudio.communicationOutput -> AudioManager.STREAM_VOICE_CALL
             BluetoothAudio.bluetooth -> AudioManager.STREAM_MUSIC
@@ -225,26 +292,161 @@ class AlarmTtsManager(private val context: Context) {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         val result = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, uttId)
-        if (result == TextToSpeech.ERROR) {
-            finishBatch()
+        if (result == TextToSpeech.ERROR) finishBatch()
+    }
+
+    private fun playSynthesized(position: Int = 0) {
+        val file = speechFile ?: run { finishBatch(); return }
+        val chunk = currentChunk ?: return
+        val id = currentId
+        releasePlayer()
+        try {
+            val mp = android.media.MediaPlayer()
+            player = mp
+            mp.setAudioAttributes(currentAttributes())
+            mp.setDataSource(file.absolutePath)
+            val device = if (BluetoothAudio.bluetooth) BluetoothAudio.outputDevice() else BluetoothAudio.phoneSpeaker()
+            if (Build.VERSION.SDK_INT >= 28 && device != null) mp.setPreferredDevice(device)
+            mp.setOnPreparedListener {
+                if (player !== mp || currentId != id) return@setOnPreparedListener
+                if (com.jayvis.talk.data.AssistantControl.isOff(context)) {
+                    stop()
+                    return@setOnPreparedListener
+                }
+                try {
+                    playerReady = true
+                    if (position > 0) mp.seekTo(position)
+                    mp.start()
+                } catch (_: Exception) {
+                    fallbackPlayback()
+                }
+            }
+            mp.setOnCompletionListener {
+                if (player === mp && currentId == id) completeChunk()
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                if (player === mp && currentId == id) fallbackPlayback()
+                true
+            }
+            mp.prepareAsync()
+        } catch (_: Exception) {
+            clearChunkOutput()
+            playChunk(chunk, allowSynthesis = false)
         }
+    }
+
+    private fun fallbackPlayback() {
+        val chunk = currentChunk
+        clearChunkOutput()
+        if (chunk != null) playChunk(chunk, allowSynthesis = false) else finishBatch()
+    }
+
+    /** Move an ongoing utterance when Bluetooth connects or disconnects. */
+    fun reroute() {
+        if (com.jayvis.talk.data.AssistantControl.isOff(context)) return
+        val chunk = currentChunk ?: return
+        if (onCompleteCallback == null) return
+        val position = try {
+            if (playerReady && player != null) player!!.currentPosition else 0
+        } catch (_: Exception) { 0 }
+        val keepFile = if (synthesized && speechFile != null && position > 0) position else previousPosition
+        previousPosition = keepFile
+
+        releasePlayer()
+        try { tts?.stop() } catch (_: Exception) {}
+        synthesizing = false
+        currentId = currentUtteranceBatchId + "-" + (++sequence)
+        rerouteWait?.let { mainHandler.removeCallbacks(it) }
+        abandonAudioFocus()
+
+        val began = android.os.SystemClock.elapsedRealtime()
+        val wait = object : Runnable {
+            override fun run() {
+                rerouteWait = null
+                if (currentChunk == null || onCompleteCallback == null) return
+                if (com.jayvis.talk.data.AssistantControl.isOff(context)) {
+                    stop()
+                    return
+                }
+                if (BluetoothAudio.connecting && android.os.SystemClock.elapsedRealtime() - began < 4000L) {
+                    rerouteWait = this
+                    mainHandler.postDelayed(this, 100L)
+                    return
+                }
+                if (BluetoothAudio.connecting) BluetoothAudio.fallbackToPhoneMic("Bluetooth mic did not connect")
+                // The fallback above may have scheduled another notification; this run still owns the chunk.
+                rerouteWait?.let { mainHandler.removeCallbacks(it) }
+                rerouteWait = null
+                requestAudioFocus()
+                val resumeAt = previousPosition
+                previousPosition = 0
+                if (resumeAt > 0 && synthesized && speechFile != null) {
+                    playSynthesized(resumeAt)
+                } else {
+                    clearChunkOutput()
+                    playChunk(chunk)
+                }
+            }
+        }
+        rerouteWait = wait
+        mainHandler.post(wait)
+    }
+
+    private var previousPosition = 0
+
+    private fun releasePlayer() {
+        val mp = player
+        player = null
+        playerReady = false
+        if (mp != null) {
+            try { mp.setOnPreparedListener(null); mp.setOnCompletionListener(null); mp.setOnErrorListener(null) } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun clearChunkOutput() {
+        rerouteWait?.let { mainHandler.removeCallbacks(it) }
+        rerouteWait = null
+        releasePlayer()
+        try { speechFile?.delete() } catch (_: Exception) {}
+        speechFile = null
+        synthesizing = false
+        synthesized = false
+        currentId = ""
+        previousPosition = 0
     }
 
     private fun handleChunkFinished(utteranceId: String?) {
-        if (utteranceId == null || !utteranceId.startsWith(currentUtteranceBatchId)) return
-        if (pendingChunks.isNotEmpty()) {
-            speakNextChunk()
-        } else {
-            finishBatch()
+        if (utteranceId == null || currentId.isEmpty() || utteranceId != currentId) return
+        if (com.jayvis.talk.data.AssistantControl.isOff(context)) {
+            stop()
+            return
         }
+        if (synthesizing) {
+            synthesizing = false
+            val file = speechFile
+            if (file != null && file.isFile && file.length() > 44) {
+                synthesized = true
+                playSynthesized()
+            } else fallbackPlayback()
+            return
+        }
+        if (player != null) return
+        completeChunk()
+    }
+
+    private fun completeChunk() {
+        if (pendingChunks.isNotEmpty()) speakNextChunk() else finishBatch()
     }
 
     private fun handleChunkError(utteranceId: String?) {
-        if (utteranceId != null && !utteranceId.startsWith(currentUtteranceBatchId)) return
-        finishBatch()
+        if (utteranceId == null || currentId.isEmpty() || utteranceId != currentId) return
+        if (synthesizing) fallbackPlayback() else finishBatch()
     }
 
     private fun finishBatch() {
+        clearChunkOutput()
+        currentChunk = null
         speechWatchdog?.let { mainHandler.removeCallbacks(it) }
         speechWatchdog = null
         val cb = onCompleteCallback
@@ -256,6 +458,8 @@ class AlarmTtsManager(private val context: Context) {
     }
 
     private fun stopInternal(restoreVolume: Boolean) {
+        clearChunkOutput()
+        currentChunk = null
         speechWatchdog?.let { mainHandler.removeCallbacks(it) }
         speechWatchdog = null
         currentUtteranceBatchId = ""
@@ -286,6 +490,7 @@ class AlarmTtsManager(private val context: Context) {
         val prev = savedAlarmVolume ?: return
         savedAlarmVolume = null
         try {
+                volumeRestoredAt = android.os.SystemClock.elapsedRealtime()
             audioManager.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0)
         } catch (_: Exception) {
         }
@@ -296,7 +501,7 @@ class AlarmTtsManager(private val context: Context) {
         return AudioAttributes.Builder()
             .setUsage(
                 if (BluetoothAudio.communicationOutput) AudioAttributes.USAGE_VOICE_COMMUNICATION
-                else AudioAttributes.USAGE_MEDIA
+                else if (Build.VERSION.SDK_INT >= 26) AudioAttributes.USAGE_ASSISTANT else AudioAttributes.USAGE_MEDIA
             )
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
@@ -304,6 +509,7 @@ class AlarmTtsManager(private val context: Context) {
 
     private fun requestAudioFocus() {
         try {
+            abandonAudioFocus()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(currentAttributes())

@@ -19,6 +19,11 @@ import com.jayvis.talk.service.JayvisVoiceService
 import com.jayvis.talk.service.ReminderReceiver
 
 class ReminderActivity : Activity() {
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        SpeechInterruptUi.volumeKey(event)
+        return super.dispatchKeyEvent(event)
+    }
     private lateinit var timeBadge: TextView
     private lateinit var reminderMessage: TextView
     private lateinit var reminderStatus: TextView
@@ -34,12 +39,13 @@ class ReminderActivity : Activity() {
             (if (snap.lastError.isNotBlank()) "\nLast issue: " + snap.lastError else "")
         if (snap.lastUserText.isNotBlank()) {
             replySnippet.visibility = View.VISIBLE
-            replySnippet.text = "You: ${snap.lastUserText}\nJayvis: ${snap.lastJayvisText}"
+            replySnippet.text = "You: ${snap.lastUserText}\nMyJayvis: ${snap.lastJayvisText}"
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SpeechInterruptUi.consumeNotificationTap(intent)
         configureLockScreenWake()
         setContentView(R.layout.activity_reminder)
         ScreenInsets.apply(this)
@@ -97,6 +103,7 @@ class ReminderActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        SpeechInterruptUi.consumeNotificationTap(intent)
         setIntent(intent)
         bindFromIntent(intent)
     }

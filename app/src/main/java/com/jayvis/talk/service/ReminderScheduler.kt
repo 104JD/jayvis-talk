@@ -84,7 +84,7 @@ object ReminderScheduler {
         val testReminder = DayReminder(
             hour = cal.get(Calendar.HOUR_OF_DAY),
             minute = cal.get(Calendar.MINUTE),
-            text = "Good day Jaya. This is your Jayvis Talk reminder test. I am listening right now if you want to reply.",
+            text = "Good day Jaya. This is your MyJayvis reminder test. I am listening right now if you want to reply.",
             url = null
         )
         val pi = reminderPendingIntent(context, REQ_TEST_REMINDER, testReminder)

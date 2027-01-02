@@ -32,7 +32,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:id="@+id/versionText"
-                android:text="Jayvis Talk • Hands-free Chief of Staff"
+                android:text="MyJayvis • Hands-free Chief of Staff"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -83,7 +83,7 @@
             android:paddingTop="6dp"
             android:paddingRight="14dp"
             android:paddingBottom="6dp"
-            android:text="&quot;Jayvis&quot; ON"
+            android:text="&quot;MyJayvis&quot; ON"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -152,7 +152,7 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:contentDescription="Jayvis breathing sun orb. Tap to interrupt or talk." />
+            android:contentDescription="MyJayvis breathing sun orb. Tap to interrupt or talk." />
 
         <TextView
             android:id="@+id/statusText"
@@ -160,7 +160,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center"
-            android:text="Say &quot;Jayvis&quot; anytime"
+            android:text="Say &quot;MyJayvis&quot; anytime"
             android:textColor="@color/text_primary"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -241,7 +241,7 @@
             android:layout_marginTop="8dp"
             android:ellipsize="end"
             android:maxLines="4"
-            android:text="Jayvis: Ready whenever you are, Jaya."
+            android:text="MyJayvis: Ready whenever you are, Jaya."
             android:textColor="@color/text_primary"
             android:textSize="17sp"
             android:textStyle="bold" />

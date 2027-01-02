@@ -99,6 +99,7 @@ class JayvisVoiceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = java.lang.ref.WeakReference(this)
         prefs = SecurePrefs(this)
         com.jayvis.talk.data.GeminiAssistant.refresh(applicationContext)
         BeepSilencer.restore(this)
@@ -109,15 +110,15 @@ class JayvisVoiceService : Service() {
         )
         ensureNotificationChannel()
         startForegroundSafe("Walking with you • Ready")
-        BluetoothAudio.start(this)
-        BluetoothAudio.onChanged = {
-            val route = BluetoothAudio.description
-            if (route != lastRouteDescription) {
-                lastRouteDescription = route
-                publishTrail()
-            }
+        if (isPoweredOff()) {
+            halted = true
+            DirectAudioController.block()
+        } else {
+            BluetoothAudio.start(this)
+            bindAudioRoutes()
+            DirectAudioController.unblock()
         }
-        DirectAudioController.unblock()
+        registerVolumeReceiver()
 
         requestExecutor.execute {
             try { com.jayvis.talk.data.OfflineSpeech.prepare(applicationContext) }
@@ -135,7 +136,7 @@ class JayvisVoiceService : Service() {
             JayvisRuntimeBus.update {
                 it.copy(
                     todayReminders = todayReminders,
-                    serviceRunning = !halted
+                    serviceRunning = !halted && !destroyed && !isPoweredOff()
                 )
             }
         }
@@ -147,6 +148,10 @@ class JayvisVoiceService : Service() {
             powerOff()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_SPEAKING) {
+            if (isPoweredOff()) powerOff(save = false) else interruptSpeech()
+            return if (isPoweredOff()) START_NOT_STICKY else START_STICKY
+        }
         if (intent?.action == ACTION_TURN_ON) {
             com.jayvis.talk.data.AssistantControl.setOff(this, false)
             if (halted || offAnnouncement) {
@@ -156,7 +161,7 @@ class JayvisVoiceService : Service() {
                 cancelPendingListenAfterSpeech()
                 DirectAudioController.unblock()
                 BluetoothAudio.start(this)
-                BluetoothAudio.onChanged = { publishTrail() }
+                bindAudioRoutes()
             }
             lastRouteDescription = ""
             startForegroundSafe("Walking with you • Ready")
@@ -187,7 +192,7 @@ class JayvisVoiceService : Service() {
             halted = false
             DirectAudioController.unblock()
             BluetoothAudio.start(this)
-            BluetoothAudio.onChanged = { publishTrail() }
+            bindAudioRoutes()
             startForegroundSafe("Walking with you • Ready")
         }
 
@@ -316,7 +321,7 @@ class JayvisVoiceService : Service() {
                     BeepSilencer.restore(this)
                     tts.speak(
                         text = action.text,
-                        preferredLanguage = if (action.text == com.jayvis.talk.core.VoiceRules.OPENER) "en-IN" else prefs.languageMode,
+                        preferredLanguage = if (action.text == com.jayvis.talk.core.VoiceRules.OPENER || action.text == com.jayvis.talk.core.WakeDetection.REPLY) "en-IN" else prefs.languageMode,
                         boostAlarmVolume = action.boostAlarmVolume
                     ) {
                         if (!halted && !destroyed && speakingGeneration == speechGeneration) {
@@ -352,7 +357,9 @@ class JayvisVoiceService : Service() {
                     stopRecognizerNow()
                     releaseWakeLock()
                     if (hasMicPermission()) {
-                        updateNotification("Walking with you • Say \"Jayvis\" anytime")
+                        // Bridge the short delay before the listening wake lock takes over.
+                        acquireWakeLock(3000L)
+                        updateNotification("Walking with you • Say \"MyJayvis\" anytime")
                         scheduleRestart(ListenLoopPolicy.POST_TTS_GAP_MS)
                     } else {
                         updateNotification("Grant mic permission to talk hands-free")
@@ -373,7 +380,7 @@ class JayvisVoiceService : Service() {
                     stopRecognizerNow()
                     DirectAudioController.close()
                     releaseWakeLock()
-                    updateNotification("Jayvis is ready • Open the app to talk")
+                    updateNotification("MyJayvis is ready • Open the app to talk")
                 }
             }
         }
@@ -386,6 +393,65 @@ class JayvisVoiceService : Service() {
                 else if (!halted && !destroyed && !isPoweredOff()) reminderQueue.addFirst(next)
             }, 700L)
         }
+    }
+
+    private var volumeReceiverRegistered = false
+    private var routedSpeechRevision = -1
+
+    private fun bindAudioRoutes() {
+        routedSpeechRevision = BluetoothAudio.revision
+        BluetoothAudio.onChanged = {
+            if (!halted && !destroyed && !isPoweredOff()) {
+                lastRouteDescription = BluetoothAudio.description
+                publishTrail()
+                if (routedSpeechRevision != BluetoothAudio.revision) {
+                    routedSpeechRevision = BluetoothAudio.revision
+                    tts.reroute()
+                }
+            }
+        }
+    }
+
+    private val volumeReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val stream = intent?.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) ?: -1
+            val value = intent?.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1) ?: -1
+            val previous = intent?.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1) ?: -1
+            if (stream < 0 || value < 0 || previous < 0) return
+            if (value < previous && !tts.restoringVolume() && tts.isSpeaking()) {
+                interruptSpeech()
+            }
+        }
+    }
+
+    private fun registerVolumeReceiver() {
+        try {
+            ContextCompat.registerReceiver(
+                this, volumeReceiver,
+                android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            volumeReceiverRegistered = true
+        } catch (_: Exception) {}
+    }
+
+    /** Stop only the current utterance; the assistant itself remains on. */
+    private fun interruptSpeech() {
+        if (halted || destroyed || isPoweredOff() || !tts.isSpeaking()) return
+        if (stateMachine.awaitingConsent != null) {
+            // Interrupting the permission question drops that reminder without revealing it.
+            consentToNotification()
+            return
+        }
+        if (enrolling) {
+            cancelEnrollment("Voice learning stopped.")
+            applyTransition(stateMachine.returnToStandby())
+            return
+        }
+        speechGeneration++
+        cancelPendingListenAfterSpeech()
+        tts.stop()
+        applyTransition(stateMachine.returnToStandby())
     }
 
     private var speechGeneration = 0
@@ -543,7 +609,14 @@ class JayvisVoiceService : Service() {
         JayvisRuntimeBus.update { it.copy(lastJayvisText = "Reminder skipped.") }
     }
 
+    private fun saveOffForControl() {
+        com.jayvis.talk.data.AssistantControl.setOff(this, true)
+    }
+
     private fun powerOff(save: Boolean = true) {
+        // Stop audible output before doing any other shutdown work.
+        speechGeneration++
+        try { tts.stop() } catch (_: Exception) {}
         com.jayvis.talk.data.GeminiAssistant.clearHistory()
         if (save) com.jayvis.talk.data.AssistantControl.setOff(this, true)
         stateMachine.takeConsentReminder()
@@ -568,14 +641,19 @@ class JayvisVoiceService : Service() {
         JayvisRuntimeBus.update {
             it.copy(
                 state = AssistantState.IDLE,
-                statusText = "Jayvis is off • Microphone is off",
+                statusText = "MyJayvis is off • Microphone is off",
                 serviceRunning = false,
                 micTrail = "Off • Microphone released",
                 enrollment = ""
             )
         }
+        StartupSupport.cancel(this)
+        ExternalLauncher.cancelPending(this)
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+        try {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID_SERVICE)
         } catch (_: Exception) {}
         stopSelf()
     }
@@ -612,6 +690,15 @@ class JayvisVoiceService : Service() {
         if (!hasMicPermission()) {
             setLastError("Microphone permission missing")
             showPaused()
+            return
+        }
+        if (foregroundBlocked) {
+            StartupSupport.notifyNeeded(this)
+            StartupSupport.tryVisibleRestore(this)
+            DirectAudioController.close()
+            releaseWakeLock()
+            try { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+            stopSelf()
             return
         }
         val generation = ++sessionGeneration
@@ -667,6 +754,7 @@ class JayvisVoiceService : Service() {
 
             override fun onSilenced(message: String) {
                 if (stale()) return
+                if (isWakeMode) StartupSupport.notifyNeeded(this@JayvisVoiceService)
                 setLastError(message)
                 JayvisRuntimeBus.update { it.copy(statusText = message) }
             }
@@ -744,7 +832,7 @@ class JayvisVoiceService : Service() {
                         return
                     }
                     watchdog = this
-                    mainHandler.postDelayed(this, 1000L)
+                    if (!isWakeMode || !sessionReady) mainHandler.postDelayed(this, if (isWakeMode) 5000L else 1000L)
                 }
             }
             sessionStartedAtMs = SystemClock.elapsedRealtime()
@@ -1140,7 +1228,10 @@ class JayvisVoiceService : Service() {
             continueConsentListening()
         } else if (isWakeMode) {
             releaseWakeLock()
-            if (stateMachine.state == AssistantState.WAKE_LISTENING) scheduleRestart(200L)
+            if (stateMachine.state == AssistantState.WAKE_LISTENING) {
+                acquireWakeLock(3000L)
+                scheduleRestart(200L)
+            }
         } else {
             resumeAfterUnclearAudio()
         }
@@ -1189,6 +1280,7 @@ class JayvisVoiceService : Service() {
     private fun resumeWakeAfterCheck() {
         releaseWakeLock()
         if (stateMachine.state == AssistantState.WAKE_LISTENING) {
+            acquireWakeLock(3000L)
             scheduleRestart(300L)
         }
     }
@@ -1222,7 +1314,7 @@ class JayvisVoiceService : Service() {
         var commandText = heard
         if (isWakeMode) {
             val wake = com.jayvis.talk.core.CommandParser.wake(heard)
-            val directOff = heard in setOf("band karo", "band kar do", "बंद करो", "बंद कर दो", "सुनना बंद करो")
+            val directOff = heard in setOf("band karo", "band kar do", "बंद करो", "बंद कर दो", "सुनना बंद करो", "stop listening")
             if (!wake.matched && !directOff) {
                 trail.add("no wake word")
                 publishTrail()
@@ -1232,7 +1324,7 @@ class JayvisVoiceService : Service() {
             if (wake.matched && wake.trailingQuery.isBlank()) {
                 JayvisRuntimeBus.update { it.copy(lastUserText = heard) }
                 acquireWakeLock(120_000L)
-                applyTransition(stateMachine.onLlmReply("Yes Jaya, I am listening."))
+                applyTransition(stateMachine.onLlmReply("Yes ma'am?"))
                 return
             }
             if (wake.matched) commandText = wake.trailingQuery
@@ -1374,24 +1466,21 @@ class JayvisVoiceService : Service() {
     // ---------------------------------------------------------------- helpers
 
     private fun openUrlInExternalApp(url: String) {
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(viewIntent)
-        } catch (e: Exception) {
-            setLastError("Could not open link: " + (e.message ?: e.javaClass.simpleName))
+        if (ExternalLauncher.launch(this, ExternalLauncher.url(url), "Play lecture") == ExternalLauncher.Result.UNAVAILABLE) {
+            setLastError("Could not open link")
         }
     }
 
+    // ---------------------------------------------------------------- helpers
+
     private fun updateUiForState(state: AssistantState) {
         val status = when (state) {
-            AssistantState.IDLE -> "Ready • say \"Jayvis\" or open the app"
-            AssistantState.WAKE_LISTENING -> "Say \"Jayvis\" anytime — I'm right here"
+            AssistantState.IDLE -> "Ready • say \"MyJayvis\" or open the app"
+            AssistantState.WAKE_LISTENING -> "Say \"MyJayvis\" anytime — I'm right here"
             AssistantState.REMINDER_SPEAKING -> "Speaking your reminder…"
             AssistantState.LISTENING -> "Opening the microphone…"
             AssistantState.THINKING -> "Thinking…"
-            AssistantState.SPEAKING -> "Jayvis is speaking…"
+            AssistantState.SPEAKING -> "MyJayvis is speaking…"
             AssistantState.ERROR -> "Check connection or speech settings"
         }
         JayvisRuntimeBus.update {
@@ -1443,10 +1532,10 @@ class JayvisVoiceService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_SERVICE,
-                "Jayvis Talk Assistant",
+                "MyJayvis Assistant",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps Jayvis Talk ready to speak reminders and listen hands-free"
+                description = "Keeps MyJayvis ready to speak reminders and listen hands-free"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -1454,10 +1543,13 @@ class JayvisVoiceService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val speaking = text == "Speaking to you…"
         val openPi = PendingIntent.getActivity(
             this,
-            100,
-            Intent(this, MainActivity::class.java),
+            if (speaking) 103 else 100,
+            Intent(this, MainActivity::class.java).apply {
+                if (speaking) putExtra(EXTRA_STOP_SPEAKING, true)
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val offPi = PendingIntent.getService(
@@ -1474,15 +1566,17 @@ class JayvisVoiceService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_sun_notif)
-            .setContentTitle("Jayvis Talk")
+            .setContentTitle("MyJayvis")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openPi)
             .addAction(0, "Talk Now", talkPi)
-            .addAction(0, "Turn off", offPi)
+            .addAction(0, "Stop", offPi)
             .build()
     }
+
+    private var foregroundBlocked = false
 
     private fun startForegroundSafe(text: String) {
         val notif = buildNotification(text)
@@ -1504,11 +1598,21 @@ class JayvisVoiceService : Service() {
             } else {
                 startForeground(NOTIF_ID_SERVICE, notif)
             }
+            foregroundBlocked = false
+            if (!isPoweredOff()) StartupSupport.cancel(this)
         } catch (_: Exception) {
+            foregroundBlocked = true
+            StartupSupport.notifyNeeded(this)
+            // Satisfy Android's foreground-start requirement with a non-microphone type if possible.
             try {
-                startForeground(NOTIF_ID_SERVICE, notif)
-            } catch (_: Exception) {
-            }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceCompat.startForeground(
+                        this, NOTIF_ID_SERVICE, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(NOTIF_ID_SERVICE, notif)
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -1522,7 +1626,7 @@ class JayvisVoiceService : Service() {
     }
 
     private val enrollmentSentences = listOf(
-        "Jayvis, can you tell me about my day?",
+        "MyJayvis, can you tell me about my day?",
         "I am teaching biology to my students today.",
         "आज मैं बहुत अच्छे से अपना काम करूँगी।"
     )
@@ -1680,6 +1784,11 @@ class JayvisVoiceService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (instance?.get() === this) instance = null
+        if (volumeReceiverRegistered) {
+            try { unregisterReceiver(volumeReceiver) } catch (_: Exception) {}
+            volumeReceiverRegistered = false
+        }
         halted = true
         enrolling = false
         enrollmentId++
@@ -1691,7 +1800,7 @@ class JayvisVoiceService : Service() {
         stopRecognizerNow()
         DirectAudioController.close()
         
-        BluetoothAudio.stop()
+        if (instance == null) BluetoothAudio.stop()
         BeepSilencer.restore(this)
         tts.shutdown()
         releaseWakeLock()
@@ -1718,6 +1827,26 @@ class JayvisVoiceService : Service() {
         const val ACTION_SYNC_NOW = "com.jayvis.talk.ACTION_SYNC_NOW"
         const val ACTION_REFRESH_SETTINGS = "com.jayvis.talk.ACTION_REFRESH_SETTINGS"
         const val ACTION_TEST_MIC = "com.jayvis.talk.ACTION_TEST_MIC"
+        const val ACTION_STOP_SPEAKING = "com.jayvis.talk.ACTION_STOP_SPEAKING"
+        const val EXTRA_STOP_SPEAKING = "stop_speaking_from_notification"
+
+        private var instance: java.lang.ref.WeakReference<JayvisVoiceService>? = null
+
+        fun interruptCurrentSpeech(): Boolean {
+            val service = instance?.get() ?: return false
+            if (service.halted || service.destroyed || !service.tts.isSpeaking()) return false
+            service.interruptSpeech()
+            return true
+        }
+
+        fun powerOffCurrent(): Boolean {
+            val service = instance?.get() ?: return false
+            if (service.destroyed) return false
+            service.saveOffForControl()
+            service.powerOff(save = false)
+            return true
+        }
+
         const val ACTION_TURN_OFF = "com.jayvis.talk.ACTION_TURN_OFF"
         const val ACTION_TURN_ON = "com.jayvis.talk.ACTION_TURN_ON"
         const val ACTION_ENROLL = "com.jayvis.talk.ACTION_ENROLL"

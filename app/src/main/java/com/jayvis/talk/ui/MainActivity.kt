@@ -48,14 +48,17 @@ class MainActivity : Activity() {
         renderSnapshot(snap)
     }
 
+    private var openedByStoppingNotification = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openedByStoppingNotification = SpeechInterruptUi.consumeNotificationTap(intent)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
         ScreenInsets.apply(this)
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        findViewById<TextView>(R.id.versionText).text = "Jayvis Talk v" + version + " • Hands-free voice assistant"
+        findViewById<TextView>(R.id.versionText).text = "MyJayvis v" + version + " • Hands-free voice assistant"
 
         prefs = SecurePrefs(this)
 
@@ -83,7 +86,7 @@ class MainActivity : Activity() {
         // Tapping the glowing sun acts as instant barge-in or starts listening
         orbView.setOnClickListener {
             if (com.jayvis.talk.data.AssistantControl.isOff(this)) {
-                android.widget.Toast.makeText(this, "Tap the top button to turn Jayvis on", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(this, "Tap the top button to turn MyJayvis on", android.widget.Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             if (!hasMicPermission()) {
@@ -154,6 +157,16 @@ class MainActivity : Activity() {
         JayvisRuntimeBus.addListener(snapshotListener)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (SpeechInterruptUi.consumeNotificationTap(intent)) openedByStoppingNotification = true
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        SpeechInterruptUi.volumeKey(event)
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         com.jayvis.talk.data.GeminiAssistant.refresh(this, foreground = true)
@@ -164,7 +177,11 @@ class MainActivity : Activity() {
         controlsUi?.render()
 
         if (com.jayvis.talk.data.AssistantControl.isOff(this)) {
-            statusText.text = "Jayvis is off • Microphone is off"
+            statusText.text = "MyJayvis is off • Microphone is off"
+            return
+        }
+        if (openedByStoppingNotification) {
+            openedByStoppingNotification = false
             return
         }
         if (JayvisRuntimeBus.snapshot.enrolling ||
@@ -172,6 +189,11 @@ class MainActivity : Activity() {
                 JayvisRuntimeBus.snapshot.activeReminder != null &&
                 JayvisRuntimeBus.snapshot.state != AssistantState.IDLE &&
                 JayvisRuntimeBus.snapshot.state != AssistantState.WAKE_LISTENING)) {
+            return
+        }
+
+        if (SetupActivity.showFirstSetup(this)) {
+            sendServiceAction(JayvisVoiceService.ACTION_START_STANDBY)
             return
         }
 
@@ -225,20 +247,20 @@ class MainActivity : Activity() {
         controlsUi?.render()
         orbView.setAssistantState(snap.state)
         statusText.text = if (com.jayvis.talk.data.AssistantControl.isOff(this))
-            "Jayvis is off • Microphone is off" else snap.statusText
+            "MyJayvis is off • Microphone is off" else snap.statusText
         findViewById<TextView>(R.id.micTrailText).text = snap.micTrail
         lastErrorText.text = if (snap.lastError.isNotBlank()) "Last issue: ${snap.lastError}" else "Last issue: none"
 
         userText.text = if (snap.lastUserText.isNotBlank()) {
             "You: ${snap.lastUserText}"
         } else {
-            "You: Say Jayvis, then give a voice command."
+            "You: Say MyJayvis, then give a voice command."
         }
 
         jayvisText.text = if (snap.lastJayvisText.isNotBlank()) {
-            "Jayvis: ${snap.lastJayvisText}"
+            "MyJayvis: ${snap.lastJayvisText}"
         } else {
-            "Jayvis: Good day, Jaya! Say Jayvis, then ask for your classes, set an alarm, play a lecture, or ask for a story."
+            "MyJayvis: Good day, Jaya! Say MyJayvis, then ask for your classes, set an alarm, play a lecture, or ask for a story."
         }
 
         val (h, m) = CalendarSyncManager.currentHourMinute()
@@ -278,14 +300,14 @@ class MainActivity : Activity() {
             "hi-IN" -> "HI-IN"
             else -> "Auto EN/HI"
         }
-        wakePill.text = if (prefs.wakePhraseEnabled) "\"Jayvis\" ON" else "\"Jayvis\" OFF"
+        wakePill.text = if (prefs.wakePhraseEnabled) "\"MyJayvis\" ON" else "\"MyJayvis\" OFF"
     }
 
     private fun updateSetupBanner() {
         when {
             !hasMicPermission() -> {
                 setupBanner.visibility = View.VISIBLE
-                setupBannerText.text = "Allow Microphone & Calendar so Jayvis can speak reminders and listen hands-free."
+                setupBannerText.text = "Allow Microphone & Calendar so MyJayvis can speak reminders and listen hands-free."
                 setupFixBtn.text = "Allow"
             }
             else -> {

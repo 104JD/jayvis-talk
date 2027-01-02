@@ -103,7 +103,7 @@ class OfflineActions(
                     ExternalLauncher.Result.NOTIFICATION -> say("Tap the notification to set your alarm for $time.", final = true)
                     ExternalLauncher.Result.UNAVAILABLE -> {
                         if (LocalReminders.add(context, whenAt.timeInMillis, "Time to wake up."))
-                            say("The clock app is unavailable. I saved a Jayvis reminder for $time.")
+                            say("The clock app is unavailable. I saved your reminder in MyJayvis for $time.")
                         else say("I couldn't set the alarm. Please try again.")
                     }
                 }

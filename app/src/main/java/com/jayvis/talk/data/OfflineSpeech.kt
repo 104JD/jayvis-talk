@@ -112,6 +112,9 @@ object OfflineSpeech {
         val app = context.applicationContext
         val normal = WavAudio.normalizeWav(wav)
         val pcm = WavAudio.pcm(normal) + ByteArray(16000)
+        if (mode == Mode.WAKE) {
+            return recognizeWake(app, pcm, preferredLanguage, cancelled)
+        }
         val order = if (preferredLanguage == "hi-IN") listOf("hi", "en") else listOf("en", "hi")
         val candidates = mutableListOf<Candidate>()
         var firstError: Throwable? = null
@@ -158,6 +161,66 @@ object OfflineSpeech {
         return best
     }
 
+    private fun recognizeWake(
+        app: Context,
+        pcm: ByteArray,
+        preferredLanguage: String,
+        cancelled: () -> Boolean
+    ): Candidate {
+        val order = if (preferredLanguage == "hi-IN") listOf("hi", "en") else listOf("en", "hi")
+        val duration = com.jayvis.talk.core.WakeDetection.speechMs(pcm.copyOf((pcm.size - 16000).coerceAtLeast(0)))
+        val candidates = mutableListOf<Candidate>()
+        var firstError: Throwable? = null
+        for (language in order) {
+            try {
+                val m = model(app, language)
+                val name = "$language-keyword"
+                val keywordGrammar = grammars.getOrPut(name) {
+                    app.assets.open("grammar/$name.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                val first = decode(m, pcm, keywordGrammar, cancelled)
+                var c = Candidate("", first.confidence, language)
+                if (com.jayvis.talk.core.WakeDetection.accepted(first.text, first.confidence)) {
+                    c = Candidate(first.text, first.confidence, language)
+                    val w = CommandParser.wake(first.text)
+                    if (com.jayvis.talk.core.WakeDetection.needsCommandPass(first.text, duration)) {
+                        val detail = decode(m, pcm, grammar(app, language, Mode.WAKE), cancelled)
+                        val dw = CommandParser.wake(detail.text)
+                        if (com.jayvis.talk.core.WakeDetection.knownCommand(detail.text) && detail.confidence >= 0.55) {
+                            c = Candidate(detail.text, detail.confidence, language)
+                        } else if (dw.matched && dw.trailingQuery.isNotBlank() && detail.confidence >= 0.55) {
+                            c = Candidate(detail.text, detail.confidence, language)
+                        } else if (w.trailingQuery.isBlank() && dw.matched && dw.trailingQuery.isBlank()) {
+                            c = Candidate(first.text, first.confidence, language)
+                        }
+
+                        // A restricted grammar can force unrelated words into a wake phrase.
+                        // Check ambiguous, unrecognized commands against unrestricted local recognition.
+                        if (!com.jayvis.talk.core.WakeDetection.knownCommand(c.text) &&
+                            CommandParser.wake(c.text).trailingQuery.isNotBlank()) {
+                            val free = decode(m, pcm, null, cancelled)
+                            if (com.jayvis.talk.core.WakeDetection.contradicts(free.text, free.confidence)) {
+                                c = Candidate("", first.confidence, language)
+                            }
+                        }
+                    }
+                }
+                candidates.add(c)
+                if (c.text.isNotBlank() && score(c, Mode.WAKE) >= 2 && c.confidence >= 0.80) return c
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+            } catch (e: LinkageError) {
+                if (firstError == null) firstError = e
+            }
+        }
+        if (candidates.isEmpty()) throw IllegalStateException("Offline speech recognition could not start", firstError)
+        return candidates.maxWithOrNull(
+            compareBy<Candidate> { score(it, Mode.WAKE) }.thenBy { it.confidence }
+        ) ?: Candidate("", 0.0, order.first())
+    }
+
     private fun score(c: Candidate, mode: Mode): Int {
         if (c.text.isBlank()) return 0
         return when (mode) {
@@ -168,7 +231,7 @@ object OfflineSpeech {
                     VoiceRules.isOffCommand(c.text) && w.matched -> 2
                     w.matched && (w.trailingQuery.isBlank() || CommandParser.parse(w.trailingQuery) !is Command.Unknown) -> 2
                     w.matched -> 1
-                    c.text in setOf("बंद करो", "सुनना बंद करो") -> 2
+                    com.jayvis.talk.core.WakeDetection.isDirectOff(c.text) -> 2
                     else -> 0
                 }
             }

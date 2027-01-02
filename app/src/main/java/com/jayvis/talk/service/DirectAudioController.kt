@@ -65,6 +65,7 @@ object DirectAudioController {
         var testSum = 0.0
         var testSamples = 0
         var announced = ""
+        var levelReported = false
         @Volatile var ended = false
         @Volatile var attachedAt = SystemClock.elapsedRealtime()
     }
@@ -111,6 +112,29 @@ object DirectAudioController {
     }
 
     @Volatile private var blocked = false
+    private var listeningWakeLock: android.os.PowerManager.WakeLock? = null
+
+    /** Held only while a listener is actively using the microphone. */
+    private fun syncListeningWakeLock() {
+        try {
+            val l = listener
+            val wanted = !blocked && engine != null && l != null && !l.ended
+            if (wanted) {
+                if (listeningWakeLock == null) {
+                    val pm = eContextPower() ?: return
+                    listeningWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "JayvisTalk:Listening").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                listeningWakeLock?.let { if (!it.isHeld) it.acquire() }
+            } else {
+                listeningWakeLock?.let { if (it.isHeld) it.release() }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun eContextPower(): android.os.PowerManager? =
+        engine?.context?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
 
     fun block() {
         checkMain()
@@ -129,6 +153,7 @@ object DirectAudioController {
         listener = null
         shutdownEngine()
         flat.reset()
+        syncListeningWakeLock()
     }
 
     /** Interrupt a blocking read so the same capture thread can reopen on the new route. */
@@ -158,6 +183,7 @@ object DirectAudioController {
             engine = next
             worker.execute { run(next, testOnly) }
         }
+        syncListeningWakeLock()
         if (!monitoring) {
             monitoring = true
             main.postDelayed(monitor, 500L)
@@ -173,6 +199,7 @@ object DirectAudioController {
         l.ended = true
         listener = null
         detachedAt = SystemClock.elapsedRealtime()
+        syncListeningWakeLock()
     }
 
     /** Fully release the microphone (idle, service destruction, or optional Google speech). */
@@ -184,6 +211,7 @@ object DirectAudioController {
         listener = null
         shutdownEngine()
         flat.reset()
+        syncListeningWakeLock()
     }
 
     @Volatile private var testActive = false
@@ -244,6 +272,7 @@ object DirectAudioController {
                 l.ended = true
                 listener = null
                 detachedAt = SystemClock.elapsedRealtime()
+                syncListeningWakeLock()
                 block()
             }
         }
@@ -251,6 +280,7 @@ object DirectAudioController {
 
     private val monitor = object : Runnable {
         override fun run() {
+            syncListeningWakeLock()
             val e = engine
             val l = listener
             if (e == null) {
@@ -267,7 +297,7 @@ object DirectAudioController {
                     l.cb.onSilentMic()
                 }
             }
-            main.postDelayed(this, 250L)
+            main.postDelayed(this, if (l?.wakeMode == true) 1000L else 250L)
         }
     }
 
@@ -631,7 +661,7 @@ object DirectAudioController {
                     continue
                 }
 
-                if (now - lastInspect >= 500L) {
+                if (now - lastInspect >= (if (listener?.wakeMode == true) 2000L else 500L)) {
                     lastInspect = now
                     inspect(e, am)
                 }
@@ -730,10 +760,10 @@ object DirectAudioController {
 
                 if (l == null || l.ended) continue
 
-                val desc = descriptor()
                 val sourceKey = F.name(e.source) + ":" + e.rate + ":" + e.routeRevision
                 if (l.announced != sourceKey) {
                     l.announced = sourceKey
+                    val desc = descriptor()
                     post(l) {
                         l.cb?.onStarted(desc)
                         e.silenced?.let { l.cb?.onSilenced(it) }
@@ -771,11 +801,18 @@ object DirectAudioController {
                     if (terminal) break
                 }
 
-                if (!terminal && now - lastStats >= 80L) {
+                if (!terminal && now - lastStats >= (if (l.wakeMode) 500L else 80L)) {
                     lastStats = now
                     val level = AudioVad.levelOf(F.rms(input, filled))
-                    post(l) {
-                        JayvisRuntimeBus.updateLevel(level)
+                    val interactive = (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+                    if (!l.wakeMode || interactive || level > 0) {
+                        post(l) {
+                            if (!l.wakeMode || interactive) JayvisRuntimeBus.updateLevel(level)
+                            else if (level > 0 && !l.levelReported) {
+                                l.levelReported = true
+                                l.cb?.onLevel(level)
+                            }
+                        }
                     }
                 }
                 if (now - lastDescribe >= 500L) {
@@ -819,6 +856,7 @@ object DirectAudioController {
             if (listener === l) {
                 listener = null
                 detachedAt = SystemClock.elapsedRealtime()
+                syncListeningWakeLock()
                 block()
             }
         }

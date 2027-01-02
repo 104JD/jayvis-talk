@@ -168,7 +168,7 @@ class ConversationStateMachine(
                 newState = state,
                 actions = listOf(
                     AssistantAction.Speak(
-                        text = "Yes Jaya, I am listening.",
+                        text = "Yes ma'am?",
                         isReminder = false,
                         boostAlarmVolume = false
                     )

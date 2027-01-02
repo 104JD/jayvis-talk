@@ -73,7 +73,9 @@ object CommandParser {
     }
 
     private val wakeNames = listOf(
-        "jayvis", "jarvis", "javis", "javes", "jayvish", "jevis", "jeyvis",
+        "jayvis", "jarvis", "jervis", "javish", "my javish", "my javis", "my jayvish", "my jervis", "myjavis", "javis", "javes", "jayvish", "jevis", "jeyvis",
+        "myjayvis", "my jayvis", "my jarvis", "myjay vis", "my jay vis", "my jay vice",
+        "माय जार्विस", "माई जार्विस", "माइ जार्विस", "मेरा जार्विस", "माय जेविस", "माई जेविस",
         "jay vis", "jay vice", "जार्विस", "जेविस", "जयविस", "जाविस", "जे विस"
     )
 
@@ -84,7 +86,7 @@ object CommandParser {
             if (trimmed.startsWith("[unk]")) return WakeMatch(false)
         }
         val s = clean(input.replace("[unk]", " unknowncommand "))
-        val stripped = s.replace(Regex("""^(hey|hi|hello|ok|okay|सुनो|अरे|हे)\s+"""), "")
+        val stripped = s.replace(Regex("""^(?:(?:hey|hi|hello|ok|okay|wake up|get up|सुनो|अरे|हे|गेट अप|उठ जाओ|उठो|जागो)\s+)+"""), "")
         for (name in wakeNames.sortedByDescending { it.length }) {
             val n = clean(name)
             if (stripped == n) return WakeMatch(true, "")
@@ -367,6 +369,9 @@ object CommandParser {
                 "कहानी","कहानी सुनाओ","एक कहानी","एक कहानी सुनाओ","सोने से पहले कहानी","स्टोरी","स्टोरी सुनाओ")) return Command.Story
         if (s in set("help","what can you do","मदद","तुम क्या कर सकते हो")) return Command.Help
 
+        if (s in set("play youtube","play the youtube","play you tube","youtube play",
+                "यूट्यूब चलाओ","यूट्यूब चला दो","प्ले यूट्यूब","यूट्यूब प्ले करो"))
+            return Command.OpenApp("YouTube")
         if (s in set("open dialer","open the dialer","open phone dialer","open phone","dialer kholo","dialer"))
             return Command.Dial("")
 

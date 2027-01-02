@@ -16,9 +16,13 @@ object VoiceRules {
     fun isOffCommand(text: String): Boolean {
         var s = normalize(text)
         val original = s
-        s = s.replace(Regex("^(hey |ok |okay |please )?(jayvis|jarvis|javis|jevis|jeyvis|jay vis|jay vice|जार्विस|जेविस|जयविस) ?"), "").trim()
+        val prefixed = CommandParser.wake(s)
+        if (prefixed.matched && prefixed.trailingQuery.isNotBlank()) {
+            s = prefixed.trailingQuery
+        }
+        s = s.replace(Regex("^(hey |ok |okay |please )?(myjayvis|my jayvis|my jarvis|my jay vis|my jay vice|माय जार्विस|माई जार्विस|माइ जार्विस|मेरा जार्विस|माय जेविस|माई जेविस|jayvis|jarvis|javis|jevis|jeyvis|jay vis|jay vice|जार्विस|जेविस|जयविस) ?"), "").trim()
         s = s.replace(Regex("^(please|ab|abhi) "), "").trim()
-        s = s.replace(Regex(" (please|now|jayvis|jarvis)$"), "").trim()
+        s = s.replace(Regex(" (please|now|myjayvis|my jayvis|my jarvis|jayvis|jarvis)$"), "").trim()
         if ((s == "off" || s == "ऑफ" || s == "ऑफ़") && original == s) return false
         return s in setOf(
             "off", "turn off", "turn yourself off", "switch off", "shut down", "shut off",

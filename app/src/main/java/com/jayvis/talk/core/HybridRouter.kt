@@ -13,7 +13,7 @@ data class AiReply(val text: String, val mode: AssistantMode)
 object HybridRouter {
     const val TIMEOUT_MS = 8_000L
     const val SYSTEM_PROMPT =
-        "You are Jayvis, Jaya's warm and caring chief of staff. Address her as Jaya. " +
+        "You are MyJayvis, Jaya's warm and caring chief of staff. Address her as Jaya. " +
         "Reply in the language she used, English or Hindi, in one to three short sentences of plain spoken text. " +
         "Do not use Markdown. You cannot perform device actions; if she asks for an action, suggest a short fixed command such as set alarm or play lecture."
 
@@ -38,7 +38,7 @@ object HybridRouter {
     fun prompt(history: List<AiTurn>, text: String): String {
         if (history.isEmpty()) return text
         return "Previous conversation:\n" + history.takeLast(2).joinToString("\n") {
-            "Jaya: " + it.user.take(400) + "\nJayvis: " + it.reply.take(500)
+            "Jaya: " + it.user.take(400) + "\nMyJayvis: " + it.reply.take(500)
         } + "\n\nJaya now says: " + text
     }
 
